@@ -2,7 +2,7 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
-## 1.0.0 — unreleased
+## 1.0.0 — 2026-12-10
 First public release.
 - MCP server over stdio with five tools: `apps`, `snapshot`, `act`, `screenshot`, `done`. Speaks both
   protocol eras: `initialize` (2024-11-05 to 2025-11-25) and per-request versions (2026-07-28).
