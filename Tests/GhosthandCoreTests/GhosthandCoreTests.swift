@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import GhosthandCore
 
@@ -274,5 +275,40 @@ private func raw(_ id: String, _ role: String, _ title: String? = nil, value: St
   }
   @Test func shortValuesStayWhole() {
     #expect(formatDiff(diff(old: [node("15")], new: [node("27")])) == "~ [e3] TextArea = \"27\" (was = \"15\")")
+  }
+}
+
+@Suite struct UnchangedValues {
+  @Test func aLongValueThatDidNotChangeShowsItsStart() {
+    let text = "Dear Ann, " + String(repeating: "x", count: 200)
+    let old = Node(id: "e3", depth: 0, role: "AXTextArea", title: nil, value: text, actions: [], flags: [])
+    let new = Node(id: "e3", depth: 0, role: "AXTextArea", title: nil, value: text, actions: [], flags: ["focused"])
+    let out = formatDiff(diff(old: [old], new: [new]))
+    #expect(out.contains("= \"Dear Ann, "))
+  }
+}
+
+@Suite struct Labels {
+  @Test func anUnreadableTitleFallsBackToTheChildText() {
+    // A multi-attribute AX read puts an error value (not nil) where an attribute is missing.
+    #expect(label(NSNumber(value: -25205), or: "Save") == "Save")
+  }
+  @Test func anEmptyTitleFallsBackToTheChildText() {
+    #expect(label("", or: "Save") == "Save")
+  }
+  @Test func aTitleWins() {
+    #expect(label("Open", or: "Save") == "Open")
+    #expect(label(nil, or: "Save") == "Save")
+  }
+}
+
+@Suite struct FocusMovingKeys {
+  @Test func charactersDoNotMoveFocus() throws {
+    for k in ["a", "7", "shift+a", ",", "delete"] { #expect(!mayMoveFocus(try parseCombo(k)), "\(k)") }
+  }
+  @Test func navigationAndShortcutsMayMoveFocus() throws {
+    for k in ["tab", "shift+tab", "return", "escape", "space", "down", "cmd+n", "ctrl+f2", "alt+a"] {
+      #expect(mayMoveFocus(try parseCombo(k)), "\(k)")
+    }
   }
 }

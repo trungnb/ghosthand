@@ -216,10 +216,14 @@ enum Waker {
     timer = nil
   }
 
-  /// Owner of the frontmost normal window (window server; safe off the main thread).
+  /// Owner of the frontmost normal window (window server; safe off the main thread). Our own overlay sits
+  /// right above the target window, so it is skipped: else the user's own app would look like it is behind.
   static func frontPid() -> pid_t? {
     (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]])?
-      .first { $0[kCGWindowLayer as String] as? Int == 0 }?[kCGWindowOwnerPID as String] as? pid_t
+      .lazy.compactMap { w -> pid_t? in
+        guard w[kCGWindowLayer as String] as? Int == 0, let p = w[kCGWindowOwnerPID as String] as? pid_t else { return nil }
+        return p == getpid() ? nil : p
+      }.first
   }
 
   /// One no-op modifier change to `pid` (wakes it for about a second).
@@ -383,7 +387,7 @@ func snapshot(_ app: NSRunningApplication, window: String?, menubar: Bool) throw
                    "AXGrid": "AXVisibleChildren"][r].flatMap { attr(el, $0) }
     let kids = elArray(visible) ?? elArray(get(9)) ?? []
     let derived = childLabel(r, get(2), get(3), secure, kids)
-    let mine = identity(r, get(2) ?? derived as AnyObject?, get(3), row: ctx?.0)
+    let mine = identity(r, label(get(2), or: derived) as AnyObject?, get(3), row: ctx?.0)
     // Same object, other content (a reused view): a new ref, so old refs to it are refused.
     let kept = (st.ids[key]).flatMap { st.sig[$0] == mine ? $0 : nil }
     let id = kept ?? ids[key] ?? { defer { nextRef += 1 }; return "e\(nextRef)" }()
@@ -544,7 +548,7 @@ func identity(_ role: String, _ title: AnyObject?, _ desc: AnyObject?, row: Stri
 func liveIdentity(_ el: AXUIElement) -> String {
   let row = ancestors(el, limit: 9).first { rowRoles.contains(role($0)) }.map(rowText)
   let r = role(el), title = attr(el, "AXTitle"), desc = attr(el, "AXDescription")
-  return identity(r, title ?? childLabel(r, title, desc, isSecure(el), children(el)) as AnyObject?, desc, row: row)
+  return identity(r, label(title, or: childLabel(r, title, desc, isSecure(el), children(el))) as AnyObject?, desc, row: row)
 }
 
 /// The label an unlabeled leaf (a button with a text child) shows: the first text of its children.
@@ -721,9 +725,27 @@ func setValue(_ el: AXUIElement, _ value: String) throws -> String {
   return now == value ? "set" : "set, but the field now holds \"\(now ?? "")\" (it reformatted or rejected input)"
 }
 
+/// Keys posted to each app (first sent, last sent). The app handles them later, so a focus read before it
+/// has done so is stale: a tab still in its queue would move focus after the check.
+var keysSent: [pid_t: (Date, Date)] = [:]
+
+/// Waits (at most 0.4 s) until the app has handled the keys sent to it: its notifications went quiet, or none came.
+func awaitKeys(_ pid: pid_t) {
+  guard let (begin, end) = keysSent.removeValue(forKey: pid) else { return }
+  while true {
+    let now = Date(), elapsed = now.timeIntervalSince(begin)
+    let quiet = quietTime(now: now.timeIntervalSinceReferenceDate,
+                          lastNote: Changes.last[pid]?.timeIntervalSinceReferenceDate,
+                          since: begin.timeIntervalSinceReferenceDate, ended: end.timeIntervalSinceReferenceDate)
+    if settleStep(elapsed: elapsed, quiet: quiet) != .wait || elapsed >= 0.4 { return }
+    CFRunLoopRunInMode(.defaultMode, 0.01, true)  // delivers the app's notifications
+  }
+}
+
 /// Where key events will go: `el` (focused first) or the app's focused element; never unknown or a
 /// password field.
 func keyTarget(_ app: NSRunningApplication, _ el: AXUIElement?, menuOK: Bool = false) throws -> AXUIElement {
+  awaitKeys(app.processIdentifier)
   let appEl = axApp(app)
   let inside = { (f: AXUIElement?) in f.map { ancestors($0, limit: 5).contains { CFEqual($0, el!) } } ?? false }
   if let el {
@@ -769,7 +791,9 @@ func typeText(_ app: NSRunningApplication, _ el: AXUIElement?, _ text: String) t
                "focus or press buttons; type the plain parts and send those keys with key.")
   }
   let first = try keyTarget(app, t)
-  let units = Array(text.utf16)
+  let units = Array(text.utf16), sentAt = Date()
+  // Plain text in a text field keeps focus; anywhere else characters can act as shortcuts.
+  defer { if !textRoles.contains(role(first)) { keysSent[app.processIdentifier] = (sentAt, Date()) } }
   for start in stride(from: 0, to: units.count, by: 20) {
     guard let f = elAttr(axApp(app), "AXFocusedUIElement"), CFEqual(f, first) else {
       throw Fail("Focus moved while typing; stopped after \(start) UTF-16 units. Take a new snapshot.")
@@ -801,10 +825,13 @@ func pressKey(_ app: NSRunningApplication, _ el: AXUIElement?, _ combo: String, 
     }
   }
   let esc = k.code == 53 && k.flags == 0
-  _ = try keyTarget(app, el, menuOK: esc)
+  var target = try keyTarget(app, el, menuOK: esc)
   let times = min(max(1, times), 100)
   for i in 0..<times {
-    if i > 0 { _ = try keyTarget(app, nil, menuOK: esc) }  // focus may move (tab): never into a password field
+    if i > 0 { target = try keyTarget(app, nil, menuOK: esc) }  // focus may move (tab): never into a password field
+    // Outside a text field even a letter can move focus or open something (web shortcuts, a delete sheet).
+    let moves = mayMoveFocus(k) || !textRoles.contains(role(target)), sentAt = Date()
+    defer { if moves { keysSent[app.processIdentifier] = (sentAt, Date()) } }
     for down in [true, false] {
       let e = CGEvent(keyboardEventSource: nil, virtualKey: k.code, keyDown: down)
       e?.flags = CGEventFlags(rawValue: k.flags)
@@ -981,8 +1008,13 @@ func click(_ app: NSRunningApplication, x: Double, y: Double, right: Bool, count
     return AXUIElementCopyElementAtPosition(el, Float(p.x), Float(p.y), &h) == .success ? h : nil
   }
   /// Shown as itself. What is on top at the point is checked by the hit test: it must belong to the app.
+  /// The hit element lies in the screenshot's window (not another window of the app covering it).
+  func inShot(_ el: AXUIElement) -> Bool {
+    (role(el) == "AXWindow" ? el : elAttr(el, "AXWindow")).flatMap(RemoteAX.windowID) == wid
+  }
   func clear(_ p: CGPoint) throws -> Bool {
-    guard let w = try cgWindow(app, nil), w.id == wid, w.exact else { return false }
+    let axWin = try windows(axApp(app), "all").first { RemoteAX.windowID($0) == wid }  // the screenshot's window
+    guard let w = try cgWindow(app, nil, axWin: axWin), w.id == wid, w.exact else { return false }
     return true
   }
   if foreground && !foregroundAllowed {
@@ -990,7 +1022,7 @@ func click(_ app: NSRunningApplication, x: Double, y: Double, right: Bool, count
   }
   if !foreground {
     let p = try point()
-    guard try clear(p), var el = hit(AXUIElementCreateSystemWide(), p), owner(el) == pid else {
+    guard try clear(p), var el = hit(AXUIElementCreateSystemWide(), p), owner(el) == pid, inShot(el) else {
       throw Fail("That point of the window is not visible (covered, Stage Manager thumbnail, another Space or " +
                  "minimized); use refs or the menu bar, or ask the user to show that window.")
     }
@@ -1022,7 +1054,7 @@ func click(_ app: NSRunningApplication, x: Double, y: Double, right: Bool, count
   let pt = try point()
   let ready = { () throws -> Bool in
     guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, try point() == pt, try clear(pt),
-          let h = hit(AXUIElementCreateSystemWide(), pt), owner(h) == pid else { return false }
+          let h = hit(AXUIElementCreateSystemWide(), pt), owner(h) == pid, inShot(h) else { return false }
     if ancestors(h, limit: 5).contains(where: isSecure) {
       throw Fail("That point is a password field; ask the user to fill it.")
     }

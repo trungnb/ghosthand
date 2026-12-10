@@ -143,8 +143,11 @@ public func formatDiff(_ d: Diff) -> String {
   }
   return (d.added.map { "+ [\($0.id)] " + body($0) }
     + d.removed.map { "- [\($0.id)] " + body($0) }
-    + d.changed.map { "~ [\($0.new.id)] " + body($0.new, quotedValue: excerpts($0.old.value ?? "", $0.new.value ?? "").new)
-                        + what($0.old, $0.new) })
+    + d.changed.map { c in
+      // Only a changed value is cut around the change; an unchanged one shows its start like any other.
+      let v = c.old.value == c.new.value ? nil : excerpts(c.old.value ?? "", c.new.value ?? "").new
+      return "~ [\(c.new.id)] " + body(c.new, quotedValue: v) + what(c.old, c.new)
+    })
     .joined(separator: "\n")
 }
 
@@ -322,4 +325,20 @@ public func settleStep(elapsed: Double, quiet: Double?) -> Settle {
 public func quietTime(now: Double, lastNote: Double?, since: Double, ended: Double) -> Double? {
   guard let lastNote, lastNote >= since else { return nil }
   return now - max(lastNote, ended)
+}
+
+/// The label an element is known by: its title, else the text its children show.
+/// `title` is what the AX read returned, which may be an error value rather than a string.
+public func label(_ title: Any?, or derived: String?) -> String? {
+  guard let t = title as? String, !t.isEmpty else { return derived }
+  return t
+}
+
+/// Whether a key can move keyboard focus or open something (tab, return, escape, space, arrows, shortcuts);
+/// plain characters and delete typed into a field cannot.
+public func mayMoveFocus(_ k: KeyCombo) -> Bool {
+  let command: UInt64 = 1 << 20, control: UInt64 = 1 << 18, option: UInt64 = 1 << 19
+  if k.flags & (command | control | option) != 0 { return true }
+  let printable = (0...51).contains(Int(k.code)) && ![36, 48, 49].contains(k.code)  // not return, tab, space
+  return !printable
 }

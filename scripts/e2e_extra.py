@@ -85,6 +85,11 @@ class _Report:
             print(f'FAIL {name}\n   ' + detail[:600].replace('\n', '\n   '))
 
 
+def _has_image(result: dict[str, Any]) -> bool:
+    """Whether a tool result carries an image."""
+    return any(c.get('type') == 'image' for c in result.get('content', []))
+
+
 def _ref(pattern: str, text: str) -> str | None:
     """Returns the ref of the first line matching `pattern`, if any."""
     match = re.search(r'\[(e\d+)\][^\n]*' + pattern, text)
@@ -116,16 +121,22 @@ def _protocol(server: _Server, report: _Report) -> None:
     text, err, _, _ = server.call(
         'act', {'app': 'Calculator', 'actions': [{'press': 'e1'}] * 51})
     report.check('more than 50 actions refused', err and '50' in text, text)
+    _, _, _, shot = server.call('screenshot', {'app': 'Calculator'})
+    if _has_image(shot):
+        text, err, _, _ = server.call('act', {'app': 'Calculator', 'actions': [
+            {'click': [500, 500], 'foreground': True}]})
+        report.check('foreground click refused',
+                     err and 'Foreground clicks are off' in text, text)
     text, err, _, _ = server.call(
-        'act',
-        {'app': 'Calculator', 'actions': [{'click': [500, 500]}],
-         'foreground': True})
-    report.check('foreground click never runs', err, text)
+        'act', {'app': 'Calculator', 'actions': [{'set': 'e1'}]})
+    report.check('set without a value refused',
+                 err and 'set needs a value' in text, text)
     snap, _, _, _ = server.call('snapshot', {'app': 'Calculator'})
     zoom = _ref(r'Button "ZoomButton"', snap)
     text, err, ms, _ = server.call(
         'act', {'app': 'Calculator', 'actions': [{'press': zoom}]})
-    report.check(f'no-op press settles fast ({ms:.0f} ms)', ms < 800, text)
+    report.check(f'no-op press settles fast ({ms:.0f} ms)',
+                 zoom and not err and ms < 800, text)
 
 
 def _text_editing(server: _Server, report: _Report) -> None:
@@ -170,9 +181,8 @@ def _text_editing(server: _Server, report: _Report) -> None:
     report.check('unknown window title is a clear error',
                  err and 'No window title' in text, text)
     text, err, ms, result = server.call('screenshot', {'app': 'TextEdit'})
-    image = any(c.get('type') == 'image' for c in result.get('content', []))
     report.check(f'screenshot: image or clear refusal ({ms:.0f} ms)',
-                 image or (err and len(text) > 20), text)
+                 _has_image(result) or (err and len(text) > 20), text)
     text, _, _, _ = server.call('act', {'app': 'TextEdit', 'actions': [
         {'scroll': area, 'direction': 'up'}]})
     report.check('scroll answers (done or clear error)', bool(text), text)

@@ -112,7 +112,6 @@ enum Badge {
       (l.fillColor, l.strokeColor) = (nil, clay.cgColor)
       root.layer?.addSublayer(l)
     }
-    AXUIElementSetMessagingTimeout(axWin, 0.1)  // read 30 times a second: a hung app must not stall the server
     return Overlay(panel: p, edge: edge, axWindow: axWin)
   }
 
@@ -135,6 +134,14 @@ enum Badge {
     CGRect(x: r.minX - o.bounds.minX, y: o.bounds.maxY - r.maxY, width: r.width, height: r.height)
   }
 
+  /// The window's frame with a 0.1 s timeout (read 30 times a second: a hung app must not stall the server).
+  /// The timeout belongs to this element object, which a snapshot may share: it goes back to the global one.
+  private static func quickFrame(_ el: AXUIElement) -> CGRect? {
+    AXUIElementSetMessagingTimeout(el, 0.1)
+    defer { AXUIElementSetMessagingTimeout(el, 0) }
+    return frame(el)
+  }
+
   /// Moves the overlay onto the window and re-orders it right above. Hides it while the window
   /// can't be shown; returns false once the window no longer exists.
   @discardableResult
@@ -143,7 +150,7 @@ enum Badge {
     guard let w = info.first else { return false }
     guard w[kCGWindowIsOnscreen as String] as? Bool == true,
           let b = (w[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }),
-          let ax = frame(o.axWindow),  // as itself: not a thumbnail, and the same window
+          let ax = quickFrame(o.axWindow),  // as itself: not a thumbnail, and the same window
           abs(ax.width - b.width) + abs(ax.height - b.height) + abs(ax.minX - b.minX) + abs(ax.minY - b.minY) < 4 else {
       o.panel.orderOut(nil)
       return true

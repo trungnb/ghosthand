@@ -162,12 +162,20 @@ let tools: [Tool] = [
       do {
         let r: String
         if act["press"] != nil { r = try press(el("press")) }
-        else if act["set"] != nil { r = try setValue(el("set"), act["value"] as? String ?? "") }
+        else if act["set"] != nil {
+          guard let v = act["value"] as? String else { throw Fail("set needs a value (\"\" to clear the field).") }
+          r = try setValue(el("set"), v)
+        }
         else if let t = act["type"] as? String { r = try typeText(ap, opt("ref"), t) }
         else if let k = act["key"] as? String { r = try pressKey(ap, opt("ref"), k, times: act["times"] as? Int ?? 1) }
         else if let t = act["text"] as? String, act["select"] != nil { r = try selectText(el("select"), t, cursor: act["cursor"] as? String) }
         else if let n = act["name"] as? String, act["action"] != nil { r = try perform(el("action"), n) }
-        else if act["focus"] != nil { let e = try el("focus"); try refuseSecure(e); setAttr(e, "AXFocused", kCFBooleanTrue); r = "focused" }
+        else if act["focus"] != nil {
+          let e = try el("focus")
+          try refuseSecure(e)
+          guard setAttr(e, "AXFocused", kCFBooleanTrue) == .success else { throw Fail("The element did not take focus.") }
+          r = "focused"
+        }
         else if act["scroll"] != nil { r = try scroll(ap, el("scroll"), act["direction"] as? String ?? "down", pages: act["pages"] as? Double ?? 1) }
         else if let p = act["menu"] as? [String] { r = try menu(axApp(ap), p) }
         else if let xy = act["click"] as? [Double], xy.count == 2 {
