@@ -273,6 +273,12 @@ public func menuCombo(char: String?, glyph: Int?, modifiers: Int) -> KeyCombo? {
   return KeyCombo(code: code, flags: flags)
 }
 
+/// Whether pressing this element opens a menu: a menu bar item, or a menu item with a submenu
+/// (an AXMenu child). Other children (a web page's menu item holds its label as text) do not count.
+public func opensMenu(role: String, childRoles: [String]) -> Bool {
+  role == "AXMenuBarItem" || (role == "AXMenuItem" && childRoles.contains("AXMenu"))
+}
+
 /// Allowlist file lines: text before `#`, trimmed; blank and comment-only lines dropped.
 public func parseAllowList(_ text: String) -> [String] {
   text.split(whereSeparator: \.isNewline).map { l in
@@ -523,4 +529,47 @@ public func isRequestID(_ v: Any) -> Bool {
   if v is String { return true }
   guard let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return false }
   return n.doubleValue == n.doubleValue.rounded()
+}
+
+// MARK: - Partial reads, waiting, picking by label
+
+/// The most elements and the deepest level one snapshot reads.
+public let maxElements = 4000, maxDepth = 60
+
+/// Why a snapshot is incomplete, for its header ("" when complete).
+public func partialNote(timedOut: Bool, capped: Bool) -> String {
+  var why: [String] = []
+  if timedOut { why.append("the app answered too slowly") }
+  if capped { why.append("stopped at \(maxElements) elements or \(maxDepth) levels") }
+  return why.isEmpty ? "" : " (partial: \(why.joined(separator: "; ")); narrow with window or within)"
+}
+
+/// Where waiting for an element stands after one read.
+public enum Expect: Equatable { case met, waiting, unconfirmed }
+
+/// `matches`: elements matching what is waited for in the latest read. An element seen is real even in a partial
+/// read; its absence from a partial read proves nothing, so "gone" stays unconfirmed.
+public func expectState(matches: Int, gone: Bool, partial: Bool) -> Expect {
+  if gone { return matches > 0 ? .waiting : (partial ? .unconfirmed : .met) }
+  return matches > 0 ? .met : .waiting
+}
+
+/// Roles press_text never picks: text, headings and layout.
+let unpressableRoles: Set = ["AXStaticText", "AXHeading", "AXImage", "AXGroup", "AXWindow", "AXWebArea",
+                             "AXScrollArea", "AXSplitter", "AXToolbar", "AXTabGroup", "AXUnknown"]
+
+func labelKey(_ s: String) -> String {
+  s.precomposedStringWithCanonicalMapping.lowercased()
+    .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+}
+
+/// Elements whose label is exactly `text` (case, spacing and Unicode form ignored; never a substring), of `role`
+/// when given (with or without "AX"), never text, headings or containers.
+public func textMatches(_ nodes: [Node], text: String, role: String?) -> [Node] {
+  let want = labelKey(text)
+  guard !want.isEmpty else { return [] }
+  let r = role.map { $0.hasPrefix("AX") ? $0 : "AX" + $0 }
+  return nodes.filter { n in
+    !unpressableRoles.contains(n.role) && (r == nil || n.role == r) && labelKey(n.title ?? "") == want
+  }
 }

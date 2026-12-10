@@ -28,8 +28,8 @@ Ask Claude in plain words; it picks the tools:
 | Tool | |
 |---|---|
 | `apps` | Running apps, allowed or not, windows of allowed ones |
-| `snapshot` | UI as text: `[e14] Button "Save" = "value" {focused} (ShowMenu)`; `find`, `window`, `menubar`, `diff`, `wait_for` (returns only what it waited for), `read` (reading text for pages) |
-| `act` | Batch of actions on refs (`press`, `set`, `type`, `key`, `select`, `action`, `focus`, `scroll`, `menu`, `click`), returns the diff (a change over 40 lines, such as a new page, as its size plus new windows and headings) |
+| `snapshot` | UI as text: `[e14] Button "Save" = "value" {focused} (ShowMenu)`; `find`, `window`, `menubar`, `diff`, `wait_for` (returns only what it waited for), `read` (reading text for pages), `within` (read one part only; never a diff baseline); says `partial` when the time budget or the 4000-element/60-level cap cut the read |
+| `act` | Batch of actions on refs (`press`, `set`, `type`, `key`, `select`, `action`, `focus`, `scroll`, `menu`, `click`, `press_text`: press the one element with exactly this label once it appears), returns the diff (a change over 40 lines, such as a new page, as its size plus new windows and headings); with `expect`, waits for that text instead of for the app to go quiet and returns its lines with refs |
 | `screenshot` | One window as PNG; fallback for canvas content, click with x,y in 0…1000 |
 | `done` | Finished with an app: close the windows the assistant opened there, or quit it if the assistant launched it |
 

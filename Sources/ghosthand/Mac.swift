@@ -209,6 +209,8 @@ final class AppState {
   var window: String?, menubar = false  // how the latest snapshot was taken
   var shotWindow: CGWindowID?
   var partial = false  // the latest snapshot stopped at the time budget
+  var capped = false  // the latest snapshot stopped at maxElements or maxDepth
+  var scopedRaw: [RawNode] = []  // the latest `within` read, for reading text (never the diff baseline)
 }
 
 var states: [pid_t: AppState] = [:]
@@ -364,6 +366,11 @@ func windows(_ appEl: AXUIElement, _ sel: String?) throws -> [AXUIElement] {
   for k in ["AXFocusedWindow", "AXMainWindow"] {
     if let w = elAttr(appEl, k), isWindow(w), !all.contains(where: { CFEqual($0, w) }) { all.append(w) }
   }
+  // A window id already listed here needs no search of other Spaces (the costly part).
+  if let sel, sel.hasPrefix("#"), let id = CGWindowID(sel.dropFirst()),
+     let w = all.first(where: { RemoteAX.windowID($0) == id }) {
+    return [w]
+  }
   // Windows the window server has but AX didn't list (other Spaces), front to back.
   let known = Set(all.compactMap(RemoteAX.windowID))
   let missing = realWindows(owner(appEl)).compactMap { $0[kCGWindowNumber as String] as? CGWindowID }
@@ -392,25 +399,27 @@ func windows(_ appEl: AXUIElement, _ sel: String?) throws -> [AXUIElement] {
 }
 
 /// Reads the tree, giving each element a stable id ("e14") for as long as it lives.
-func snapshot(_ app: NSRunningApplication, window: String?, menubar: Bool) throws -> [Node] {
+/// `within`: read only that element's subtree. Its refs are added to the known ones (the others stay usable),
+/// and it never replaces the full read that diffs compare against.
+func snapshot(_ app: NSRunningApplication, window: String?, menubar: Bool, within: AXUIElement? = nil) throws -> [Node] {
   try requirePermission()
   let appEl = axApp(app)
   let st = states[app.processIdentifier] ?? AppState()
   states[app.processIdentifier] = st
   let budget = 8.0, deadline = Date(timeIntervalSinceNow: budget)
   Prof.mark("  snapshot: axApp")
-  var roots = try windows(appEl, window)
+  var roots = try within.map { [$0] } ?? windows(appEl, window)
   Prof.mark("  snapshot: windows")
   // Menu bar items, without the Apple menu (system commands: shut down, log out, force quit).
-  if menubar, let mb = attrRetry(appEl, "AXMenuBar").value, isEl(mb) { roots += children(mb as! AXUIElement).dropFirst() }
+  if within == nil, menubar, let mb = attrRetry(appEl, "AXMenuBar").value, isEl(mb) { roots += children(mb as! AXUIElement).dropFirst() }
   if roots.isEmpty { throw Fail(noWindowReason(app)) }
   var ids: [ElKey: String] = [:], byId: [String: AXUIElement] = [:], sig: [String: String] = [:], count = 0
-  var slow = false, rootErr: AXError?
+  var slow = false, capped = false, rootErr: AXError?
   let focused = elAttr(appEl, "AXFocusedUIElement").map { ElKey(el: $0) }
 
   /// `row`: text of the nearest row/cell up to 8 levels above (or this one), as liveIdentity reads it.
   func build(_ el: AXUIElement, _ depth: Int, _ row: (text: String, up: Int)?) -> RawNode? {
-    guard count < 4000, depth < 60 else { return nil }
+    guard count < maxElements, depth < maxDepth else { capped = true; return nil }
     guard Date() < deadline else { slow = true; return nil }
     count += 1
     var arr: CFArray?
@@ -452,12 +461,17 @@ func snapshot(_ app: NSRunningApplication, window: String?, menubar: Bool) throw
                    children: descend ? kids.compactMap { build($0, depth + 1, ctx) } : [])
   }
 
-  let raw = roots.compactMap { build($0, 0, nil) }
+  // A part read alone gets the row context a full read would give it (as liveIdentity reads it), so its
+  // elements keep their refs and signatures.
+  let seed = within.flatMap { w in
+    ancestors(w, limit: 9).enumerated().dropFirst().first { rowRoles.contains(role($0.element)) }
+      .map { (text: rowText($0.element), up: $0.offset - 1) }
+  }
+  let raw = roots.compactMap { build($0, 0, seed) }
   let nodes = raw.flatMap(flatten)
-  st.raw = raw
   Prof.mark("  snapshot: build \(count) elements")
   let name = app.localizedName ?? "The app"
-  st.partial = slow
+  (st.partial, st.capped) = (slow, capped)
   if slow && count < 200 {
     throw Fail("\(name) answers too slowly (stopped after \(Int(budget)) s, \(count) elements read), likely napping " +
                "with its window on another Space. Ask the user to bring it to this desktop, or pick a smaller window.")
@@ -465,7 +479,14 @@ func snapshot(_ app: NSRunningApplication, window: String?, menubar: Bool) throw
   if nodes.isEmpty, let e = rootErr {
     throw Fail(e == .cannotComplete ? noWindowReason(app) : "\(name)'s window can't be read (AX error \(e.rawValue)).")
   }
-  (st.ids, st.byId, st.sig, st.window, st.menubar) = (ids, byId, sig, window, menubar)
+  if within != nil {
+    st.ids.merge(ids) { $1 }
+    st.byId.merge(byId) { $1 }
+    st.sig.merge(sig) { $1 }
+    st.scopedRaw = raw
+  } else {
+    (st.ids, st.byId, st.sig, st.window, st.menubar, st.raw) = (ids, byId, sig, window, menubar, raw)
+  }
   return nodes
 }
 
@@ -616,7 +637,7 @@ func inMenuBar(_ el: AXUIElement) -> Bool {
 }
 
 func refuseBlockedMenu(_ el: AXUIElement) throws {
-  if role(el) == "AXMenuBarItem" || (role(el) == "AXMenuItem" && !children(el).isEmpty) {
+  if opensMenu(role: role(el), childRoles: children(el).map(role)) {
     throw Fail("Opening menus is not allowed (the keyboard could then reach the Apple menu); press the command " +
                "itself, e.g. {\"menu\": [\"File\", \"Export\", \"PDF…\"]}.")
   }

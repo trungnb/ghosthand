@@ -484,3 +484,84 @@ private func raw(_ id: String, _ role: String, _ title: String? = nil, value: St
     for j in ["null", "true", "1.5", "{}", "[]"] { #expect(!isRequestID(parsed(j)), "\(j)") }
   }
 }
+
+@Suite struct SubmenuOpeners {
+  @Test func menuBarItemsAndItemsWithASubmenuOpenMenus() {
+    #expect(opensMenu(role: "AXMenuBarItem", childRoles: []))
+    #expect(opensMenu(role: "AXMenuBarItem", childRoles: ["AXMenu"]))
+    #expect(opensMenu(role: "AXMenuItem", childRoles: ["AXMenu"]))
+  }
+  @Test func leafItemsDoNotEvenWithTextInside() {
+    #expect(!opensMenu(role: "AXMenuItem", childRoles: []))
+    // A web page's menu item (ARIA menuitem) holds its label as children.
+    #expect(!opensMenu(role: "AXMenuItem", childRoles: ["AXStaticText"]))
+    #expect(!opensMenu(role: "AXMenuItem", childRoles: ["AXGroup", "AXStaticText"]))
+    #expect(!opensMenu(role: "AXButton", childRoles: ["AXMenu"]))
+  }
+}
+
+@Suite struct PartialReads {
+  @Test func completeReadsSayNothing() {
+    #expect(partialNote(timedOut: false, capped: false) == "")
+  }
+  @Test func timeBudgetAndNodeCapAreBothReported() {
+    #expect(partialNote(timedOut: true, capped: false).contains("too slowly"))
+    let capped = partialNote(timedOut: false, capped: true)
+    #expect(capped.contains("partial"))
+    #expect(capped.contains("4000"))
+    #expect(partialNote(timedOut: true, capped: true).contains("too slowly"))
+    #expect(partialNote(timedOut: true, capped: true).contains("4000"))
+  }
+}
+
+@Suite struct Expectations {
+  @Test func appearingIsMetOnAnyMatch() {
+    #expect(expectState(matches: 1, gone: false, partial: false) == .met)
+    #expect(expectState(matches: 2, gone: false, partial: true) == .met)  // what was read is real
+    #expect(expectState(matches: 0, gone: false, partial: false) == .waiting)
+    #expect(expectState(matches: 0, gone: false, partial: true) == .waiting)
+  }
+  @Test func goneNeedsACompleteRead() {
+    #expect(expectState(matches: 0, gone: true, partial: false) == .met)
+    // A partial read may just not have reached it: not proof that it disappeared.
+    #expect(expectState(matches: 0, gone: true, partial: true) == .unconfirmed)
+    #expect(expectState(matches: 1, gone: true, partial: false) == .waiting)
+  }
+}
+
+@Suite struct PressByText {
+  private func node(_ id: String, _ role: String, _ title: String?, value: String? = nil) -> Node {
+    Node(id: id, depth: 0, role: role, title: title, value: value, actions: [], flags: [])
+  }
+  let nodes = [
+    Node(id: "e1", depth: 0, role: "AXHeading", title: "Xoá nguồn", value: nil, actions: [], flags: []),
+    Node(id: "e2", depth: 0, role: "AXMenuItem", title: "Xoá nguồn", value: nil, actions: [], flags: []),
+    Node(id: "e3", depth: 0, role: "AXButton", title: "Xoá", value: nil, actions: [], flags: []),
+    Node(id: "e4", depth: 0, role: "AXStaticText", title: "Xoá", value: "Xoá", actions: [], flags: []),
+    Node(id: "e5", depth: 0, role: "AXButton", title: "Huỷ", value: nil, actions: [], flags: []),
+  ]
+  @Test func exactLabelOnlyNeverASubstring() {
+    #expect(textMatches(nodes, text: "Xoá", role: nil).map(\.id) == ["e3"])
+    #expect(textMatches(nodes, text: "nguồn", role: nil).isEmpty)
+  }
+  @Test func caseSpacesAndUnicodeFormIgnored() {
+    #expect(textMatches(nodes, text: "  xoá NGUỒN ", role: nil).map(\.id) == ["e2"])
+    let decomposed = "Xoa\u{0301}"  // "Xoá" with a combining accent
+    #expect(textMatches(nodes, text: decomposed, role: nil).map(\.id) == ["e3"])
+  }
+  @Test func textAndHeadingsAreNeverPressed() {
+    #expect(!textMatches(nodes, text: "Xoá nguồn", role: nil).contains { $0.id == "e1" })
+    #expect(!textMatches(nodes, text: "Xoá", role: nil).contains { $0.id == "e4" })
+  }
+  @Test func anEmptyLabelMatchesNothing() {
+    let withUntitled = nodes + [node("e7", "AXButton", nil), node("e8", "AXCheckBox", "")]
+    #expect(textMatches(withUntitled, text: "", role: nil).isEmpty)
+    #expect(textMatches(withUntitled, text: "   ", role: nil).isEmpty)
+  }
+  @Test func roleNarrowsWithOrWithoutPrefix() {
+    let two = nodes + [node("e6", "AXLink", "Xoá")]
+    #expect(textMatches(two, text: "Xoá", role: nil).map(\.id) == ["e3", "e6"])
+    #expect(textMatches(two, text: "Xoá", role: "Link").map(\.id) == ["e6"])
+    #expect(textMatches(two, text: "Xoá", role: "AXButton").map(\.id) == ["e3"])
+  }
+}

@@ -12,7 +12,10 @@ let instructions = """
   Drive macOS apps by their accessibility tree, in the background (the user keeps working).
   1. snapshot an app: one element per line, each with a ref like [e14]. Refs stay valid while the element lives.
   2. act with one or more actions on refs; it returns a diff of what changed (+ added, - removed, ~ changed).
-     Batch predictable steps (set a field, press a button) in one call.
+     Batch predictable steps (set a field, press a button) in one call. Give act expect: a text the result
+     shows, and it waits for exactly that and returns those lines with their refs (no snapshot needed after).
+     press_text presses the one element labelled exactly so once it appears (a menu item, a dialog button), so
+     open a menu, pick an item and confirm fit in one act.
   3. Menu commands: act {"menu": ["File", "New"]}, or snapshot with menubar: true.
   4. Only when the tree lacks the target (canvas, games): screenshot, then act {"click": [x, y]} with x,y in
      0...1000 over that image (an accessibility press at that point, never the user's mouse).
@@ -20,8 +23,9 @@ let instructions = """
      File > New Window: act's reply shows it as + Window … {#id}), and pass window "#id" on every call; the
      user's windows stay untouched.
      Web pages are in the tree. Go to a URL: set the address field, then action Confirm on it (no Confirm:
-     key return with that ref), then snapshot with wait_for (it returns only the matching lines). Read a page
-     with snapshot read: true (paragraphs whole, links as [text](ref)); add find to get only some lines.
+     key return with that ref), with expect set to a text the new page shows. Read a page with snapshot
+     read: true (paragraphs whole, links as [text](ref)); in the same call, wait_for waits first, find keeps
+     only some lines, within: "eN" reads only that part of the page (faster on big pages).
      Never use screenshot for web pages. Elsewhere text is cut at 80 characters; find shows matches whole.
   6. When finished with an app, call done: it closes the windows you opened (or quits an app you launched).
   Never repeat a failing action: follow the hint in its error. Stop once the result is visible in the tree.
@@ -53,6 +57,9 @@ let actionSchema: [String: Any] = object([
   "click": ["type": "array", "items": ["type": "number"], "description": "[x, y] in 0...1000 over the last screenshot."],
   "right": prop("boolean", "With click: right click."), "count": prop("integer", "With click: click count."),
   "foreground": prop("boolean", "With click: a real mouse click (only with GHOSTHAND_FOREGROUND=1)."),
+  "press_text": prop("string", "Exact label of the one element to press, waited for until it appears."),
+  "role": prop("string", "With press_text: only elements of this role, e.g. MenuItem or Button."),
+  "timeout": prop("number", "With press_text: seconds to wait for it (default 5; all waits of one call end within about 35 s)."),
 ])
 let windowProp = prop("string", "Window: omitted = focused, \"all\", \"#id\" (the {#id} on its Window line; " +
                      "stable while it is open), a 1-based number, or part of its title.")
@@ -92,6 +99,43 @@ func describe(_ app: NSRunningApplication) -> String {
   "\(app.localizedName ?? "?") (\(app.bundleIdentifier ?? "-"), pid \(app.processIdentifier))"
 }
 
+/// When one tool call's waits must all have ended: some MCP clients cut a call at 60 s by default, and a reply
+/// lost after actions ran invites blind repeats.
+/// 45 s, as waits start no read that could end past it, plus one final read (up to 8 s): under 60 s in all.
+func callDeadline() -> Date { Date(timeIntervalSinceNow: 45) }
+
+/// Re-reads until `count` of the latest read says what is waited for is there (with gone: no longer there) or
+/// `timeout` s pass; re-reads on each change the app announces, at least every 0.5 s.
+/// `by`: the call's own deadline; every wait in one call ends by it.
+func waitFor(_ ap: NSRunningApplication, window: String?, menubar: Bool, within: AXUIElement? = nil, first: [Node],
+             gone: Bool, timeout: Double, by: Date, count: ([Node]) -> Int) throws -> (nodes: [Node], state: Expect) {
+  let pid = ap.processIdentifier
+  let end = min(by, Date(timeIntervalSinceNow: timeout.isFinite ? max(timeout, 0) : 10))
+  let watched = Changes.watch(pid)
+  var nodes = first, read = Date()
+  while true {
+    let partial = states[pid].map { $0.partial || $0.capped } ?? false
+    let state = expectState(matches: count(nodes), gone: gone, partial: partial)
+    // A re-read can take up to the 8 s snapshot budget: none that would end past the call's deadline.
+    if state == .met || Date() >= end || Date().addingTimeInterval(8.5) >= by { return (nodes, state) }
+    pause(0.1)
+    let posted = (Changes.last[pid] ?? .distantPast) >= read
+    guard !watched || posted || Date().timeIntervalSince(read) >= 0.5 else { continue }
+    read = Date()
+    nodes = try snapshot(ap, window: window, menubar: menubar, within: within)
+  }
+}
+
+/// Why a wait ended without its condition, for the reply.
+func waitFailure(_ what: String, _ state: Expect, gone: Bool) -> String {
+  switch (state, gone) {
+  case (.unconfirmed, _): return "\(what) was not seen, but the read was partial, so it may still be there; " +
+    "narrow with window or within."
+  case (_, true): return "\(what) is still there"
+  default: return "\(what) did not appear"
+  }
+}
+
 let tools: [Tool] = [
   Tool(name: "apps", description: "List running apps, whether each is allowed, and the allowed apps' windows.",
        schema: object([:])) { _ in
@@ -123,38 +167,37 @@ let tools: [Tool] = [
                       "inline as [text](ref), headings as # text, buttons and fields as usual. With find: matching lines."),
          "wait_for": prop("string", "Wait until an element matching this appears (with gone: true, disappears). Checked on each change the app announces, at least every 0.5 s."),
          "gone": prop("boolean", "With wait_for: wait for it to disappear."),
-         "timeout": prop("number", "wait_for seconds (default 10, at most 50)."),
+         "timeout": prop("number", "wait_for seconds (default 10, at most about 35)."),
+         "within": prop("string", "Ref (from an earlier snapshot) of the part to read, e.g. a page's list: faster on " +
+                        "big pages; its refs work with act. Never a diff baseline."),
        ], required: ["app"])) { a in
+    let deadline = callDeadline()  // before a possible launch, which counts too
     let ap = try app(a), menubar = a["menubar"] as? Bool ?? false, window = str(a, "window")
+    let root = try str(a, "within").map { try element(ap, $0) }
+    if root != nil, a["diff"] as? Bool == true { throw Fail("diff compares whole reads; drop within or diff.") }
     let prev = states[ap.processIdentifier]?.last
-    var nodes = try snapshot(ap, window: window, menubar: menubar)
+    var nodes = try snapshot(ap, window: window, menubar: menubar, within: root)
     Prof.mark("snapshot")
     if let w = str(a, "wait_for") {
       let gone = a["gone"] as? Bool ?? false
-      let wait = a["timeout"] as? Double ?? 10
-      // At most 50 s: some MCP clients cut a tool call at 60 s by default.
-      let end = Date(timeIntervalSinceNow: wait.isFinite ? min(max(wait, 0), 50) : 10)
-      let watched = Changes.watch(ap.processIdentifier)
-      var read = Date()
-      while filter(nodes, query: w).isEmpty != gone {
-        guard Date() < end else { throw Fail("\"\(w)\" \(gone ? "is still there" : "did not appear") in time.") }
-        pause(0.1)
-        let posted = (Changes.last[ap.processIdentifier] ?? .distantPast) >= read
-        guard !watched || posted || Date().timeIntervalSince(read) >= 0.5 else { continue }
-        read = Date()
-        nodes = try snapshot(ap, window: window, menubar: menubar)
+      let (n, state) = try waitFor(ap, window: window, menubar: menubar, within: root, first: nodes, gone: gone,
+                                   timeout: a["timeout"] as? Double ?? 10, by: deadline) {
+        filter($0, query: w).count
       }
+      nodes = n
+      if state != .met { throw Fail(waitFailure("\"\(w)\"", state, gone: gone) + " in time.") }
     }
-    states[ap.processIdentifier]?.last = nodes
+    if root == nil { states[ap.processIdentifier]?.last = nodes }
     let read = a["read"] as? Bool ?? false
     // After wait_for, only what it waited for (the rest is one snapshot away), unless find or read asks otherwise.
     let query = str(a, "find") ?? (read || a["gone"] as? Bool == true ? nil : str(a, "wait_for"))
     let shown = query.map { filter(nodes, query: $0) } ?? nodes
     let full = query != nil  // found lines show their whole text
-    let partial = states[ap.processIdentifier]?.partial == true
-      ? " (partial: the app answered too slowly; narrow with window)" : ""
+    let st = states[ap.processIdentifier]
+    let partial = partialNote(timedOut: st?.partial == true, capped: st?.capped == true) +
+      (root != nil ? " (within \(str(a, "within") ?? ""))" : "")
     if read {
-      var lines = (states[ap.processIdentifier]?.raw ?? []).flatMap(readLines)
+      var lines = ((root != nil ? st?.scopedRaw : st?.raw) ?? []).flatMap(readLines)
       if let q = query?.lowercased() { lines = lines.filter { $0.lowercased().contains(q) } }
       let header = "\(describe(ap)) — reading text, \(lines.count) lines" + partial +
         (query.map { " matching \"\($0)\"" } ?? "")
@@ -197,10 +240,18 @@ let tools: [Tool] = [
          {"focus":"e5"}   {"scroll":"e9","direction":"down","pages":1}
          {"menu":["File","Save…"]}  press a menu bar item
          {"click":[x,y],"right":false,"count":1}  x,y 0...1000 over the last screenshot
+         {"press_text":"Delete","role":"Button","timeout":5}  wait until exactly one element has this label, press it
+         With expect, act waits until that text is shown (expect_gone: until it is gone) instead of for the app
+         to go quiet, and returns the matching lines; if it never shows, the actions still ran (never repeat them
+         blindly: snapshot to see where things stand).
          """,
        schema: object(["app": appProp, "window": windowProp,
-                       "actions": ["type": "array", "items": actionSchema, "description": "Actions, in order."]],
+                       "actions": ["type": "array", "items": actionSchema, "description": "Actions, in order."],
+                       "expect": prop("string", "Text the result shows (role, title or value contains it)."),
+                       "expect_gone": prop("boolean", "With expect: wait until it is gone instead."),
+                       "timeout": prop("number", "expect seconds (default 10; all waits of one call end within about 35 s).")],
                       required: ["app", "actions"])) { a in
+    let deadline = callDeadline()  // before a possible launch, which counts too
     let ap = try app(a)
     guard let actions = a["actions"] as? [[String: Any]], !actions.isEmpty else { throw Fail("Pass actions.") }
     guard actions.count <= 50 else { throw Fail("At most 50 actions per call.") }
@@ -244,6 +295,31 @@ let tools: [Tool] = [
           guard setAttr(e, "AXFocused", kCFBooleanTrue) == .success else { throw Fail("The element did not take focus.") }
           r = "focused"
         }
+        else if let t = act["press_text"] as? String {
+          let w = window ?? states[pid]?.window, mb = states[pid]?.menubar ?? false, role = act["role"] as? String
+          let first = try snapshot(ap, window: w, menubar: mb)
+          let (nodes, state) = try waitFor(ap, window: w, menubar: mb, first: first, gone: false,
+                                           timeout: act["timeout"] as? Double ?? 5, by: deadline) {
+            textMatches($0, text: t, role: role).count
+          }
+          let hits = textMatches(nodes, text: t, role: role)
+          guard state == .met, let hit = hits.first else {
+            throw Fail(waitFailure("An element labelled \"\(t)\"" + (role.map { " (\($0))" } ?? ""), state, gone: false) +
+                       " within the wait; snapshot to see what is there.")
+          }
+          // One match in a partial read does not show it is the only one.
+          if states[pid].map({ $0.partial || $0.capped }) == true {
+            throw Fail("Found \"\(t)\" (\(hit.id)), but the read was partial, so others may have the same label; " +
+                       "snapshot with find or within and press its ref.")
+          }
+          guard hits.count == 1 else {
+            throw Fail("\(hits.count) elements are labelled \"\(t)\": " +
+                       hits.map { "\($0.id) \(short($0.role))" }.joined(separator: ", ") + "; pass role, or press a ref.")
+          }
+          let e = try element(ap, hit.id)
+          Badge.flash(ap, e)
+          r = try press(ap, e) + " \(short(hit.role)) \"\(t)\" (\(hit.id))"
+        }
         else if act["scroll"] != nil { r = try scroll(ap, el("scroll"), act["direction"] as? String ?? "down", pages: act["pages"] as? Double ?? 1) }
         else if let p = act["menu"] as? [String] { try readyForMenu(ap); r = try menu(axApp(ap), p) }
         else if let xy = act["click"] as? [Double], xy.count == 2 {
@@ -263,10 +339,31 @@ let tools: [Tool] = [
     let ended = Date()
     let prev = states[pid]?.last
     var out = log.joined(separator: "\n") + "\n"
+    var unmet: String?
     do {
       // Same view as the latest snapshot (window, menu bar), so the diff compares like with like.
-      let nodes = try settled(ap, window: window ?? states[pid]?.window, menubar: states[pid]?.menubar ?? false,
-                              since: began, ended: ended)
+      let w = window ?? states[pid]?.window, mb = states[pid]?.menubar ?? false
+      var nodes: [Node]
+      if let want = str(a, "expect"), !failed {
+        // Wait for exactly what the caller expects, not for the whole app to go quiet.
+        let gone = a["expect_gone"] as? Bool ?? false
+        let (n, state) = try waitFor(ap, window: w, menubar: mb, first: try snapshot(ap, window: w, menubar: mb),
+                                     gone: gone, timeout: a["timeout"] as? Double ?? 10, by: deadline) {
+          filter($0, query: want).count
+        }
+        nodes = n
+        if state == .met {
+          let hits = filter(nodes, query: want)
+          out += gone ? "Expected \"\(want)\" gone: yes.\n"
+            : "Expected \"\(want)\": \(hits.count) found\n" + cap(hits.map { line($0, full: true) }
+                .joined(separator: "\n"), bytes: maxBytes / 2).0 + "\n"
+        } else {
+          unmet = waitFailure("Expected \"\(want)\"", state, gone: gone) + " in time. The actions above ran; " +
+            "do not repeat them blindly: snapshot to see where things stand."
+        }
+      } else {
+        nodes = try settled(ap, window: w, menubar: mb, since: began, ended: ended)
+      }
       Prof.mark("settled")
       states[pid]?.last = nodes
       Badge.mark(ap, window)  // the window may have changed (new window, closed sheet)
@@ -280,6 +377,10 @@ let tools: [Tool] = [
     } catch {
       states[pid]?.last = nil
       out += "No snapshot after the actions: \(error)"
+      if let want = str(a, "expect"), !failed {
+        unmet = "Expected \"\(want)\" could not be checked. The actions above ran; do not repeat them blindly: " +
+          "snapshot to see where things stand."
+      }
     }
     if giveFocusBack(to: userApp, from: ap) { tookFocus = true }
     if Opened.ids(pid) != windowsBefore {  // a new window can bring its app forward a moment later
@@ -295,7 +396,8 @@ let tools: [Tool] = [
     } else if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != frontBefore {
       out += "\nNote: \(front.localizedName ?? "another app") is now frontmost."
     }
-    if failed { throw Fail(out) }
+    if let unmet { out += "\n" + unmet }
+    if failed || unmet != nil { throw Fail(out) }
     return text(out)
   },
 
