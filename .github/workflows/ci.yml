@@ -1,0 +1,24 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build-and-test:
+    # The end-to-end scripts need Accessibility permission and real apps: run them locally (CONTRIBUTING.md).
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: swift --version
+      - name: Build
+        run: swift build -c release
+      - name: Unit tests
+        run: scripts/test.sh
+      - name: MCP protocol check (both protocol eras, no app touched)
+        run: python3 scripts/mcp_check.py

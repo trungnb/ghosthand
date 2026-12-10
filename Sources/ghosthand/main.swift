@@ -1,8 +1,10 @@
 // ghosthand: MCP stdio server that drives macOS apps through the accessibility tree.
 // Usage: ghosthand (MCP over stdio) | ghosthand call <tool> '<json args>' (one call, for scripts and debugging)
+//        | ghosthand --version
 import AppKit
 import GhosthandCore
 
+let ghosthandVersion = "1.0.0"
 let maxBytes = 32 * 1024
 let cacheDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/ghosthand")
 
@@ -32,10 +34,26 @@ struct Tool { let name: String, description: String, schema: [String: Any], run:
 func text(_ s: String) -> [[String: Any]] { [["type": "text", "text": s]] }
 func prop(_ type: String, _ d: String) -> [String: Any] { ["type": type, "description": d] }
 func object(_ props: [String: Any], required: [String] = []) -> [String: Any] {
-  ["type": "object", "properties": props, "required": required]
+  // No empty "required": older (draft-04) validators reject it.
+  required.isEmpty ? ["type": "object", "properties": props] : ["type": "object", "properties": props, "required": required]
 }
 
 let appProp = prop("string", "App name, bundle id or pid. Launched in the background if not running.")
+/// One act action: one of the verbs, with the fields it uses (see act's description).
+let actionSchema: [String: Any] = object([
+  "press": prop("string", "Ref to press."), "set": prop("string", "Ref whose value to replace."),
+  "value": prop("string", "With set: the new value."), "type": prop("string", "Text to insert at the caret."),
+  "ref": prop("string", "With type or key: the target ref (optional)."), "key": prop("string", "Key combo, e.g. cmd+s."),
+  "times": prop("integer", "With key: how many times."), "select": prop("string", "Ref of the text to select in."),
+  "text": prop("string", "With select: the text."), "cursor": prop("string", "With select: before or after."),
+  "action": prop("string", "Ref for a secondary action."), "name": prop("string", "With action: its name."),
+  "focus": prop("string", "Ref to focus."), "scroll": prop("string", "Ref to scroll."),
+  "direction": prop("string", "With scroll: up, down, left or right."), "pages": prop("number", "With scroll: pages."),
+  "menu": ["type": "array", "items": ["type": "string"], "description": "Menu bar path, e.g. [\"File\", \"Save…\"]."],
+  "click": ["type": "array", "items": ["type": "number"], "description": "[x, y] in 0...1000 over the last screenshot."],
+  "right": prop("boolean", "With click: right click."), "count": prop("integer", "With click: click count."),
+  "foreground": prop("boolean", "With click: a real mouse click (only with GHOSTHAND_FOREGROUND=1)."),
+])
 let windowProp = prop("string", "Window: omitted = focused, \"all\", \"#id\" (the {#id} on its Window line; " +
                      "stable while it is open), a 1-based number, or part of its title.")
 
@@ -105,7 +123,7 @@ let tools: [Tool] = [
                       "inline as [text](ref), headings as # text, buttons and fields as usual. With find: matching lines."),
          "wait_for": prop("string", "Wait until an element matching this appears (with gone: true, disappears). Checked on each change the app announces, at least every 0.5 s."),
          "gone": prop("boolean", "With wait_for: wait for it to disappear."),
-         "timeout": prop("number", "wait_for seconds (default 10)."),
+         "timeout": prop("number", "wait_for seconds (default 10, at most 50)."),
        ], required: ["app"])) { a in
     let ap = try app(a), menubar = a["menubar"] as? Bool ?? false, window = str(a, "window")
     let prev = states[ap.processIdentifier]?.last
@@ -114,7 +132,8 @@ let tools: [Tool] = [
     if let w = str(a, "wait_for") {
       let gone = a["gone"] as? Bool ?? false
       let wait = a["timeout"] as? Double ?? 10
-      let end = Date(timeIntervalSinceNow: wait.isFinite ? min(max(wait, 0), 60) : 10)
+      // At most 50 s: some MCP clients cut a tool call at 60 s by default.
+      let end = Date(timeIntervalSinceNow: wait.isFinite ? min(max(wait, 0), 50) : 10)
       let watched = Changes.watch(ap.processIdentifier)
       var read = Date()
       while filter(nodes, query: w).isEmpty != gone {
@@ -159,6 +178,9 @@ let tools: [Tool] = [
     guard let ap = regularApps().first(where: {
       $0.localizedName?.lowercased() == q || $0.bundleIdentifier?.lowercased() == q || "\($0.processIdentifier)" == q
     }) else { return text("\(str(a, "app") ?? "That app") is not running; nothing to close.") }
+    let name = ap.localizedName ?? "That app"
+    // Only apps the assistant worked in: no accessibility call reaches any other (blocked apps included).
+    guard Opened.knows(ap.processIdentifier) else { return text("Nothing the assistant opened in \(name) to close.") }
     return text(Opened.close(ap))
   },
 
@@ -177,7 +199,7 @@ let tools: [Tool] = [
          {"click":[x,y],"right":false,"count":1}  x,y 0...1000 over the last screenshot
          """,
        schema: object(["app": appProp, "window": windowProp,
-                       "actions": ["type": "array", "items": ["type": "object"], "description": "Actions, in order."]],
+                       "actions": ["type": "array", "items": actionSchema, "description": "Actions, in order."]],
                       required: ["app", "actions"])) { a in
     let ap = try app(a)
     guard let actions = a["actions"] as? [[String: Any]], !actions.isEmpty else { throw Fail("Pass actions.") }
@@ -189,7 +211,7 @@ let tools: [Tool] = [
     var userApp = NSWorkspace.shared.frontmostApplication
     let frontBefore = userApp?.processIdentifier
     var tookFocus = false
-    let windowsBefore = Opened.ids(pid)
+    let windowsBefore = Opened.ids(pid), windowsRead = Date()
     var log: [String] = [], failed = false
     Changes.watch(pid)  // before acting, so the settle sees what the actions cause
     while CFRunLoopRunInMode(.defaultMode, 0, true) == .handledSource {}  // older notifications land before `began`
@@ -266,7 +288,7 @@ let tools: [Tool] = [
     }
     // Windows the actions opened are closed when no longer used; not while the user is in the app, whose new
     // windows could be theirs.
-    Opened.used(pid, before: frontBefore == pid || ap.isActive ? nil : windowsBefore)
+    Opened.used(pid, before: frontBefore == pid || ap.isActive ? nil : windowsBefore, readAt: windowsRead)
     if tookFocus {
       out += "\nNote: \(ap.localizedName ?? "the app") brought itself forward; focus went back to " +
         "\(userApp?.localizedName ?? "the user's app")."
@@ -290,7 +312,8 @@ func call(_ name: String, _ args: [String: Any]) -> [String: Any] {
   guard let t = tools.first(where: { $0.name == name }) else {
     return ["content": text("Unknown tool \(name)"), "isError": true]
   }
-  defer { Waker.stop(); RemoteAX.reset() }
+  Opened.busy = true
+  defer { Waker.stop(); RemoteAX.reset(); Opened.busy = false }
   do { return ["content": try t.run(args)] } catch { return ["content": text("\(error)"), "isError": true] }
 }
 
@@ -307,36 +330,66 @@ func send(_ msg: [String: Any]) {
 }
 
 func handle(_ line: String) {
-  guard let msg = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else {
+  guard let parsed = try? JSONSerialization.jsonObject(with: Data(line.utf8)) else {
     if !line.trimmingCharacters(in: .whitespaces).isEmpty {
       send(["jsonrpc": "2.0", "id": NSNull(), "error": ["code": -32700, "message": "Parse error"]])
     }
     return
   }
+  guard let msg = parsed as? [String: Any] else {  // a batch (no MCP version since 2025-06-18 has them)
+    send(["jsonrpc": "2.0", "id": NSNull(), "error": ["code": -32600, "message": "Invalid Request: batches are not supported"]])
+    return
+  }
   guard msg["method"] is String else {
+    if msg["result"] != nil || msg["error"] != nil { return }  // a response from the client: we sent no request
     send(["jsonrpc": "2.0", "id": msg["id"] ?? NSNull(), "error": ["code": -32600, "message": "Invalid Request"]])
     return
   }
   guard let id = msg["id"] else { return }  // notifications need no reply
+  guard isRequestID(id) else {
+    return send(["jsonrpc": "2.0", "id": NSNull(),
+                 "error": ["code": -32600, "message": "Invalid Request: id must be a string or an integer"]])
+  }
   let params = msg["params"] as? [String: Any] ?? [:]
-  switch msg["method"] as? String ?? "" {
-  case "initialize":
+  let method = msg["method"] as? String ?? ""
+  // Both protocol eras: initialize-based (2025-11-25 and earlier) and per-request _meta (2026-07-28).
+  let era = requestEra(params)
+  if case .unsupported(let v) = era {
+    return send(["jsonrpc": "2.0", "id": id, "error": ["code": -32022, "message": "Unsupported protocol version",
+                 "data": ["supported": modernVersions + legacyVersions, "requested": v]]])
+  }
+  let modern = era != .legacy
+  func reply(_ r: [String: Any]) {
+    var r = r
+    if modern { r["resultType"] = "complete" }
+    send(["jsonrpc": "2.0", "id": id, "result": r])
+  }
+  let capabilities: [String: Any] = ["tools": [String: Any]()]
+  let cacheMs = 3_600_000  // the server's identity and tools don't change while it runs
+  switch method {
+  case "server/discover":
     send(["jsonrpc": "2.0", "id": id, "result": [
-      "protocolVersion": params["protocolVersion"].flatMap { $0 as? String }
-        .flatMap { ["2025-06-18", "2025-03-26", "2024-11-05"].contains($0) ? $0 : nil } ?? "2025-06-18",
-      "capabilities": ["tools": [String: Any]()],
-      "serverInfo": ["name": "ghosthand", "version": "0.1.0"],
-      "instructions": instructions,
+      "resultType": "complete", "supportedVersions": modernVersions + legacyVersions, "capabilities": capabilities,
+      "_meta": ["io.modelcontextprotocol/serverInfo": ["name": "ghosthand", "version": ghosthandVersion]],
+      "instructions": instructions, "ttlMs": cacheMs, "cacheScope": "public",
     ]])
+  case "initialize":
+    reply(["protocolVersion": initializeVersion(params["protocolVersion"] as? String), "capabilities": capabilities,
+           "serverInfo": ["name": "ghosthand", "version": ghosthandVersion], "instructions": instructions])
   case "tools/list":
-    send(["jsonrpc": "2.0", "id": id, "result": ["tools": tools.map {
-      ["name": $0.name, "description": $0.description, "inputSchema": $0.schema]
-    }]])
+    var r: [String: Any] = modern ? ["ttlMs": cacheMs, "cacheScope": "public"] : [:]  // CacheableResult (2026-07-28)
+    r["tools"] = tools.map { t -> [String: Any] in
+      ["name": t.name, "description": t.description, "inputSchema": t.schema,
+       // Only apps changes nothing: snapshot and screenshot launch an app that is not running. Those three
+       // reach web pages and whatever an app sends (act can post or send in a browser or mail app).
+       "annotations": ["readOnlyHint": t.name == "apps",
+                       "openWorldHint": ["act", "snapshot", "screenshot"].contains(t.name)]]
+    }
+    reply(r)
   case "tools/call":
-    send(["jsonrpc": "2.0", "id": id,
-          "result": call(params["name"] as? String ?? "", params["arguments"] as? [String: Any] ?? [:])])
+    reply(call(params["name"] as? String ?? "", params["arguments"] as? [String: Any] ?? [:]))
   case "ping":
-    send(["jsonrpc": "2.0", "id": id, "result": [String: Any]()])
+    reply([:])
   default:
     send(["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": "Method not found"]])
   }
@@ -344,7 +397,9 @@ func handle(_ line: String) {
 
 AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.5)  // all elements: a hung app can't stall us
 let args = CommandLine.arguments
+if args.count == 2, args[1] == "--version" { print("ghosthand \(ghosthandVersion)"); exit(0) }
 if args.count >= 3, args[1] == "call" {
+  oneShot = true
   let json = args.count > 3 ? (try? JSONSerialization.jsonObject(with: Data(args[3].utf8))) as? [String: Any] : nil
   let r = call(args[2], json ?? [:])
   for c in r["content"] as? [[String: Any]] ?? [] { print(c["text"] as? String ?? "[\(c["type"] ?? "")]") }
@@ -353,10 +408,9 @@ if args.count >= 3, args[1] == "call" {
 
 // Reads stdin on a background thread; handles each message on the main thread, where the app's
 // run loop also keeps NSWorkspace's app list current and draws the badge.
-if !testAllowFile { AllowKey.prepare() }  // before any request (see AllowKey)
 Thread {
   while let l = readLine() { DispatchQueue.main.sync { handle(l) } }
-  DispatchQueue.main.sync { Opened.closeAll() }  // the session ended: close what Claude opened
+  DispatchQueue.main.sync { Opened.closeAll() }  // the session ended: close what the assistant opened
   exit(0)
 }.start()
 Badge.enabled = ProcessInfo.processInfo.environment["GHOSTHAND_BADGE"] != "0"

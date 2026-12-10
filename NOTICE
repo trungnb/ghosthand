@@ -1,0 +1,14 @@
+ghosthand
+Copyright 2026 trungnb and the ghosthand contributors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+ghosthand has no dependencies and bundles no third-party code. It calls Apple's public Accessibility,
+AppKit, CoreGraphics, CryptoKit and Security APIs, and three private macOS functions it looks up at run
+time (_AXUIElementCreateWithRemoteToken, _AXUIElementGetWindow, responsibility_get_pid_responsible_for_pid).
+Finding windows on other Spaces through remote tokens follows the approach the alt-tab-macos project
+uses; ghosthand's implementation was written for this project.
+
+ghosthand is an independent project. It is not affiliated with, endorsed by or sponsored by Apple,
+Anthropic, OpenAI, Google, Cursor or any other company named in its documentation; their names are used only to
+describe compatibility or prior work.

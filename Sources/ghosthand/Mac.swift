@@ -66,7 +66,7 @@ struct ElKey: Hashable {
 // MARK: - Permissions
 
 /// The executable macOS charges permissions to (TCC's "responsible process"):
-/// under Claude.app that is an inner helper, not the app the user sees.
+/// under an app bundle that is an inner helper, not the app the user sees.
 func responsibleExecutable() -> String {
   typealias Fn = @convention(c) (pid_t) -> pid_t
   guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid")
@@ -84,7 +84,7 @@ func requirePermission(screen: Bool = false) throws {
     \(what) permission is missing. macOS charges it to:
       \(responsibleExecutable())
     The user must enable it in System Settings → Privacy & Security → \(what) (click +, Cmd+Shift+G, \
-    paste the path), then fully quit and reopen the app running Claude.
+    paste the path), then fully quit and reopen the app that runs the assistant (e.g. your terminal or Claude).
     """)
 }
 
@@ -163,7 +163,7 @@ func resolveApp(_ query: String) throws -> NSRunningApplication {
     if let id = b?.bundleIdentifier,
        let running = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: {
          $0.activationPolicy == .regular }) {
-      return running  // already running under another name: the user's instance, never "launched by Claude"
+      return running  // already running under another name: the user's instance, never "launched by the assistant"
     }
     let userApp = ws.frontmostApplication, before = Set(regularApps().map(\.processIdentifier))
     ws.openApplication(at: url, configuration: cfg)
@@ -184,7 +184,8 @@ func resolveApp(_ query: String) throws -> NSRunningApplication {
 }
 
 func notAllowed(_ name: String) -> Fail {
-  Fail("\(name) is not in the allowlist (\(allowFile.path)). Ask the user to add its name or bundle id.")
+  Fail("\(name) is not allowed, and ghosthand's permission dialog is off (GHOSTHAND_ASK=0). Tell the user; they " +
+       "can allow it in that dialog (only lines the dialog writes to \(allowFile.path) count).")
 }
 
 // MARK: - Snapshot
@@ -469,7 +470,7 @@ func snapshot(_ app: NSRunningApplication, window: String?, menubar: Bool) throw
 }
 
 /// Re-reads until two reads agree (the UI settled) or `limit` seconds pass.
-/// The app's own change notifications (as Codex does): settling waits for them to go quiet instead of
+/// The app's own change notifications: settling waits for them to go quiet instead of
 /// re-reading the whole tree until two reads agree.
 enum Changes {
   private static var observers: [pid_t: AXObserver] = [:]

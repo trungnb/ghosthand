@@ -408,15 +408,79 @@ private func raw(_ id: String, _ role: String, _ title: String? = nil, value: St
   }
 }
 
-@Suite struct SigningExistingFile {
-  private let sign = { (e: String) in "s" + e.lowercased() }
-  @Test func everyLineIsSignedWhateverTheLineEnding() {
-    let out = signAll("TextEdit\r\nCalculator\n# a comment\n\nFinder  # old note\n", note: "n", sign: sign)
-    #expect(trustedEntries(out, sign: sign) == ["TextEdit", "Calculator", "Finder"])
-    #expect(out.contains("# a comment"))
-  }
+@Suite struct MoreBlockedEditors {
   @Test func moreEditorsWithTerminalsAreBlocked() {
     #expect(isHardBlocked("com.google.android.studio"))
     #expect(isHardBlocked("dev.zed.Zed-Preview"))
+  }
+}
+
+@Suite struct FocusedLayout {
+  @Test func aFocusedGroupInAPageKeepsItsLine() {
+    let page = RawNode(id: "e1", role: "AXWebArea", title: "P", value: nil, actions: [], flags: [], children: [
+      RawNode(id: "e2", role: "AXList", title: nil, value: nil, actions: ["AXShowMenu"], flags: ["focused"], children: [
+        RawNode(id: "e3", role: "AXLink", title: "A", value: nil, actions: ["AXPress"], flags: [], children: []),
+      ]),
+    ])
+    #expect(flatten(page).map(line).contains { $0.contains("[e2] List {focused}") })
+  }
+}
+
+@Suite struct AssistantHosts {
+  @Test func appsThatRunAssistantsAreNeverControlled() {
+    for b in ["com.anthropic.claude-code", "com.openai.codex", "com.google.antigravity", "com.google.antigravity-ide",
+              "com.google.GeminiMacOS", "com.github.githubapp", "com.openai.chat"] {
+      #expect(isHardBlocked(b), "\(b)")
+    }
+  }
+}
+
+@Suite struct ProtocolVersions {
+  func meta(_ v: String) -> [String: Any] { ["_meta": ["io.modelcontextprotocol/protocolVersion": v]] }
+  @Test func requestsWithoutMetaAreLegacy() { #expect(requestEra([:]) == .legacy) }
+  @Test func modernVersionIsServedStatelessly() { #expect(requestEra(meta("2026-07-28")) == .modern("2026-07-28")) }
+  @Test func unknownVersionIsRefused() { #expect(requestEra(meta("1900-01-01")) == .unsupported("1900-01-01")) }
+  @Test func legacyVersionInMetaIsLegacy() { #expect(requestEra(meta("2025-11-25")) == .legacy) }
+  @Test func initializeAgreesOnALegacyVersion() {
+    #expect(initializeVersion("2025-11-25") == "2025-11-25")
+    #expect(initializeVersion("2024-11-05") == "2024-11-05")
+    #expect(initializeVersion("2099-01-01") == "2025-11-25")
+    #expect(initializeVersion(nil) == "2025-11-25")
+  }
+}
+
+@Suite struct QuittingLaunchedApps {
+  let ours: Set<UInt32> = [7], launch: Set<UInt32> = [3]
+  func may(launched: Bool = true, userInApp: Bool = false, userUsedIt: Bool = false, _ open: Set<UInt32>?) -> Bool {
+    mayQuitLaunched(launched: launched, userInApp: userInApp, userUsedIt: userUsedIt, openNow: open, ours: ours,
+                    shownAtLaunch: launch)
+  }
+  @Test func quitWhenOnlyTheAssistantsAndLaunchWindowsAreOpen() {
+    #expect(may([7, 3]))
+    #expect(may([3]))  // the assistant opened none: still the app it launched
+    #expect(may([]))
+  }
+  @Test func neverWhenTheWindowListCouldNotBeRead() { #expect(!may(nil)) }
+  @Test func neverWhileAnotherWindowIsOpen() { #expect(!may([7, 3, 9])) }
+  @Test func neverWhenTheUserIsInItOrUsedItOrDidNotLaunchIt() {
+    #expect(!may(userInApp: true, [7]))
+    #expect(!may(userUsedIt: true, [7]))
+    #expect(!may(launched: false, [7]))
+  }
+  @Test func windowsSoonAfterLaunchAreTheApps() {
+    #expect(shownAtLaunch(secondsSinceLaunch: 2))
+    #expect(!shownAtLaunch(secondsSinceLaunch: 30))
+    #expect(!shownAtLaunch(secondsSinceLaunch: nil))
+  }
+}
+
+@Suite struct RequestIDs {
+  func parsed(_ json: String) -> Any { (try! JSONSerialization.jsonObject(with: Data("[\(json)]".utf8)) as! [Any])[0] }
+  @Test func stringsAndIntegersAreIDs() {
+    #expect(isRequestID(parsed("1")))
+    #expect(isRequestID(parsed("\"a\"")))
+  }
+  @Test func othersAreNot() {
+    for j in ["null", "true", "1.5", "{}", "[]"] { #expect(!isRequestID(parsed(j)), "\(j)") }
   }
 }

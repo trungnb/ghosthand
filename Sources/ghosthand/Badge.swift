@@ -1,7 +1,7 @@
 // Shows the user which window ghosthand is working in, attached to that window:
 // one click-through, window-sized transparent overlay per window, ordered right above it, following
 // it ~30 times a second and staying on its Space. Inside it, drawn only on the window's edge so nothing of
-// the app is covered: a faint clay hairline rim and a comet of light that keeps circling it, plus a brief
+// the app is covered: a faint amber hairline rim and a comet of light that keeps circling it, plus a brief
 // glow ring (clipped to the window) around each element an action touches. A menu bar item names the
 // app(s) under control, seen from every Space, until 20 s after the last call.
 // Ordered directly above the window, so whatever covers the window covers it too (a check of the
@@ -11,12 +11,12 @@ import AppKit
 import QuartzCore
 
 enum Badge {
-  /// Claude's clay orange and a darker shade (values UNVERIFIED against Anthropic's brand guide).
-  static let clay = NSColor(srgbRed: 0xD9 / 255, green: 0x77 / 255, blue: 0x57 / 255, alpha: 1)
-  static let clayDark = NSColor(srgbRed: 0xC1 / 255, green: 0x5F / 255, blue: 0x3C / 255, alpha: 1)
+  /// ghosthand's amber (earth and fire), and a deeper shade.
+  static let amber = NSColor(srgbRed: 0xF2 / 255, green: 0xA9 / 255, blue: 0x00 / 255, alpha: 1)
+  static let amberDark = NSColor(srgbRed: 0xC2 / 255, green: 0x7C / 255, blue: 0x0E / 255, alpha: 1)
   static var enabled = false
   static let idle: TimeInterval = 20
-  /// Window corner radius (macOS 26 windows measure about 10–13 pt) and one lap of the comet.
+  /// Window corner radius (windows measured on macOS 27 about 10–13 pt) and one lap of the comet.
   static let corner: CGFloat = 12, lap: CFTimeInterval = 2.6
   /// The comet: a short bright head and longer, fainter tails (length pt, width pt, opacity).
   static let comet: [(CGFloat, CGFloat, Float)] = [(150, 1.5, 0.22), (70, 2, 0.5), (26, 2.6, 1)]
@@ -62,7 +62,7 @@ enum Badge {
     follow(w.id, o)
   }
 
-  /// "✳ Calculator" in the menu bar while Claude controls it; gone when nothing is.
+  /// "◈ Calculator" in the menu bar while the assistant controls it; gone when nothing is.
   private static func showStatus() {
     let names = controlled.values.map(\.name).sorted()
     guard !names.isEmpty else {
@@ -71,10 +71,10 @@ enum Badge {
       return
     }
     if status == nil { status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength) }
-    let title = NSMutableAttributedString(string: "✳ ", attributes: [.foregroundColor: clay])
+    let title = NSMutableAttributedString(string: "◈ ", attributes: [.foregroundColor: amber])
     title.append(NSAttributedString(string: names.joined(separator: ", ")))
     status?.button?.attributedTitle = title
-    status?.button?.toolTip = "Claude is controlling " + names.joined(separator: ", ") + " (ghosthand)"
+    status?.button?.toolTip = "ghosthand: an AI assistant is controlling " + names.joined(separator: ", ")
   }
 
   /// A glow ring around element `el`, only if it is in the marked window; clipped to it, fading out.
@@ -84,11 +84,11 @@ enum Badge {
           let r = frame(el)?.insetBy(dx: -3, dy: -3).intersection(o.bounds), !r.isEmpty else { return }
     let ring = CALayer()
     ring.frame = local(r, o)
-    ring.borderColor = clay.cgColor
+    ring.borderColor = amber.cgColor
     ring.borderWidth = 3
     // Round controls get a round ring, others a rounded rectangle.
     ring.cornerRadius = abs(r.width - r.height) < 6 ? min(r.width, r.height) / 2 : 7
-    ring.shadowColor = clay.cgColor
+    ring.shadowColor = amber.cgColor
     ring.shadowRadius = 8
     ring.shadowOpacity = 1
     o.panel.contentView?.layer?.addSublayer(ring)
@@ -115,11 +115,11 @@ enum Badge {
     let edge = [rim] + comet.map { _, width, opacity in
       let l = CAShapeLayer()
       (l.lineWidth, l.opacity, l.lineCap) = (width, opacity, .round)
-      (l.shadowColor, l.shadowRadius, l.shadowOpacity, l.shadowOffset) = (clay.cgColor, 5, 1, .zero)
+      (l.shadowColor, l.shadowRadius, l.shadowOpacity, l.shadowOffset) = (amber.cgColor, 5, 1, .zero)
       return l
     }
     for l in edge {
-      (l.fillColor, l.strokeColor) = (nil, clay.cgColor)
+      (l.fillColor, l.strokeColor) = (nil, amber.cgColor)
       root.layer?.addSublayer(l)
     }
     return Overlay(panel: p, edge: edge, axWindow: axWin)

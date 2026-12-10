@@ -50,7 +50,7 @@ rpc act '{"app":"Calculator","actions":[{"key":"ctrl+f2"}]}'; o=$OUT
 
 # 3. Apps outside the allowlist are refused.
 rpc snapshot '{"app":"Music"}'; o=$OUT
-[ "$ERR" = true ] && grep -q "not in the allowlist" <<<"$o"; check "non-allowlisted app refused" $? "$o"
+[ "$ERR" = true ] && grep -q "is not allowed" <<<"$o"; check "non-allowlisted app refused" $? "$o"
 
 # 4. Screenshot + background coordinate click (never a raw click into whatever is on top).
 rpc screenshot '{"app":"Calculator"}'; o=$OUT

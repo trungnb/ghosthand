@@ -120,7 +120,7 @@ def _protocol(server: _Server, report: _Report) -> None:
         'snapshot', {'app': 'Calculator', 'window': str(-2**63)})
     report.check('window Int.min: clear error, no crash',
                  err and 'No window' in text, text)
-    text, err, _, _ = server.call('ax_nope', {})
+    text, err, _, _ = server.call('no_such_tool', {})
     report.check('unknown tool is an error', err, text)
     text, err, _, _ = server.call(
         'act', {'app': 'Calculator', 'actions': [{'press': 'e1'}] * 51})

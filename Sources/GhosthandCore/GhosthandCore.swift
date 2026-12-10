@@ -56,7 +56,7 @@ public func flatten(_ root: RawNode) -> [Node] {
       if n.title != nil { n.children = [] }
     }
     let anonymous = (containerRoles.contains(n.role) || web && n.role == "AXList") && n.title == nil && n.value == nil
-      && n.actions.allSatisfy(defaultActions.contains)
+      && n.actions.allSatisfy(defaultActions.contains) && !n.flags.contains { $0 == "focused" || $0 == "selected" }
     if anonymous { return n.children.forEach { walk($0, depth, web) } }
     out.append(Node(id: n.id, depth: depth, role: n.role, title: n.title, value: n.value,
                     actions: n.actions, flags: n.flags))
@@ -353,16 +353,20 @@ public func mayMoveFocus(_ k: KeyCombo) -> Bool {
   return !printable
 }
 
-/// Apps Claude never controls, whatever the allowlist says: password stores and security prompts, terminals
-/// and scripting tools (they would run anything outside Claude's own permission checks), System Settings,
-/// and Claude itself (its permission prompts are the user's).
+/// Apps never controlled, whatever the allowlist says: password stores and security prompts, terminals
+/// and scripting tools (they would run anything outside the assistant's own permission checks), System Settings,
+/// and AI assistant apps (their permission prompts are the user's).
 public let hardBlocked: Set<String> = [
   "com.apple.keychainaccess", "com.apple.passwords", "com.apple.securityagent", "com.apple.loginwindow",
   "com.agilebits.onepassword7", "com.1password.1password", "com.bitwarden.desktop",
   "com.apple.terminal", "com.googlecode.iterm2", "dev.warp.warp-stable", "com.mitchellh.ghostty",
   "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm",
   "com.apple.scripteditor2", "com.apple.automator", "com.apple.shortcuts",
-  "com.apple.systempreferences", "com.anthropic.claudefordesktop",
+  "com.apple.systempreferences",
+  // Apps that run AI assistants (bundle ids read from installed copies; com.openai.chat, earlier ChatGPT builds, is
+  // not installed here).
+  "com.anthropic.claudefordesktop", "com.anthropic.claude-code", "com.openai.codex", "com.google.antigravity",
+  "com.google.antigravity-ide", "com.google.geminimacos", "com.github.githubapp", "com.openai.chat",
   // Editors with a built-in terminal.
   "com.microsoft.vscode", "com.microsoft.vscodeinsiders", "com.todesktop.230313mt7fbt9", "com.exafunction.windsurf",
   "dev.zed.zed", "dev.zed.zed-preview", "com.vscodium", "com.apple.dt.xcode", "com.google.android.studio",
@@ -475,10 +479,48 @@ public func briefDiff(_ d: Diff, limit: Int) -> String {
     + shown + ["Read it with snapshot: read: true for a page, or find."]).joined(separator: "\n")
 }
 
-/// Every entry of an allowlist signed (comments and blank lines kept); any line ending in, "\n" out.
-public func signAll(_ text: String, note: String, sign: (String) -> String) -> String {
-  text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { l -> String in
-    let entry = l[..<(l.firstIndex(of: "#") ?? l.endIndex)].trimmingCharacters(in: .whitespaces)
-    return entry.isEmpty ? String(l) : signedLine(entry, note: note, sign: sign)
-  }.joined(separator: "\n")
+// MARK: - MCP protocol versions
+
+/// Versions where each request carries its version in _meta (no handshake).
+public let modernVersions = ["2026-07-28"]
+/// Versions with an initialize handshake, newest first.
+public let legacyVersions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+
+public enum Era: Equatable { case legacy, modern(String), unsupported(String) }
+
+/// How to serve a request: a version in _meta picks a modern version (or is refused if unknown);
+/// no version, or a legacy one, follows the initialize handshake's rules.
+public func requestEra(_ params: [String: Any]) -> Era {
+  guard let meta = params["_meta"] as? [String: Any],
+        let v = meta["io.modelcontextprotocol/protocolVersion"] as? String else { return .legacy }
+  if modernVersions.contains(v) { return .modern(v) }
+  return legacyVersions.contains(v) ? .legacy : .unsupported(v)
+}
+
+/// The version answered to initialize: the client's if known, else the newest legacy one.
+public func initializeVersion(_ requested: String?) -> String {
+  requested.flatMap { legacyVersions.contains($0) ? $0 : nil } ?? legacyVersions[0]
+}
+
+// MARK: - Cleanup decisions
+
+/// Whether new windows of an app the assistant launched count as shown at launch (restored, possibly the user's).
+public func shownAtLaunch(secondsSinceLaunch: Double?) -> Bool { secondsSinceLaunch.map { $0 < 5 } ?? false }
+
+/// Whether an app the assistant launched may be quit: the user is not in it and has not used it since, its window
+/// list was read (`openNow` nil = not read), and every open window is the assistant's or was shown at launch (a
+/// normal quit keeps those for next time).
+public func mayQuitLaunched(launched: Bool, userInApp: Bool, userUsedIt: Bool, openNow: Set<UInt32>?,
+                            ours: Set<UInt32>, shownAtLaunch: Set<UInt32>) -> Bool {
+  guard launched, !userInApp, !userUsedIt, let openNow else { return false }
+  return openNow.subtracting(ours).subtracting(shownAtLaunch).isEmpty
+}
+
+// MARK: - JSON-RPC
+
+/// A request id MCP accepts: a string or an integer (never null, a boolean or a fraction).
+public func isRequestID(_ v: Any) -> Bool {
+  if v is String { return true }
+  guard let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return false }
+  return n.doubleValue == n.doubleValue.rounded()
 }
