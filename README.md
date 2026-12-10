@@ -1,8 +1,12 @@
 # ghosthand
 
 An MCP server that lets an AI assistant drive macOS apps through the **accessibility tree**, in the
-background, instead of screenshots. Swift, no dependencies. For any MCP client that runs a stdio server:
-Claude Code, Codex, Antigravity, Cursor (untested) and others.
+background, instead of screenshots. Swift, no dependencies.
+
+**Optimised for Claude Code.** It is built and used every day with Claude Code: its tool descriptions and
+instructions are tuned for Claude, and [`agents/desktop.md`](agents/desktop.md) is a Claude Code subagent that
+keeps UI trees out of the main conversation. Other MCP clients that run a stdio server work too (Codex and
+Antigravity load it; Cursor is untested), with less testing.
 
 **Status: 1.0.0. Tested on macOS 27.2.1 only** (Apple silicon). Other macOS versions are untested.
 
@@ -42,7 +46,10 @@ your terminal, Cursor, Antigravity, Claude and so on. Until then each call fails
 ### Claude Code
 ```bash
 claude mcp add ghosthand -s user -- /path/to/ghosthand
+cp agents/desktop.md ~/.claude/agents/   # optional: the desktop subagent
 ```
+To make it Claude's first choice for desktop apps, add a line to `~/.claude/CLAUDE.md`, for example:
+"For macOS apps, use the ghosthand tools (or the desktop subagent) before screenshot-based computer use."
 
 ### Codex
 ```bash
@@ -75,6 +82,17 @@ Checked live: Claude Code; Codex 0.174 and the Antigravity CLI loaded the server
 (no tool was called in those two). Cursor is untested. The permission dialog waits up to 55 s for your
 answer, inside the 60 s some clients allow a tool call by default (Codex's `tool_timeout_sec`); after an allow
 the call stops without acting and the assistant makes it again.
+
+## Known limitations
+- The first call to an app that is not running spends up to about 15 s launching it. With a long `wait_for`
+  in the same call, a client with a 60 s tool limit (Codex's default) can cut the call: launch first, then wait.
+- The list of never-controlled apps is fixed: a terminal or password manager missing from it is not covered,
+  which matters most with "Allow All Apps".
+- Windows an app restores more than about 4 s after launch, while the assistant is acting in it, can be taken
+  for the assistant's and closed by `done` (the app keeps running).
+- Other Spaces rely on private macOS functions; a macOS update can break them. Only macOS 27.2.1 is tested.
+- The permission dialog and the Keychain prompt have no automated test, and the dialog's latest changes
+  (Allow All Apps, no Tab to the allow buttons) have not been tried by hand yet.
 
 ## Safety
 - Any app can be controlled, but the first time the assistant asks for one, a dialog of ghosthand's own
