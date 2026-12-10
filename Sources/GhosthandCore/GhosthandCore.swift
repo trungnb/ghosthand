@@ -38,11 +38,16 @@ let decorRoles: Set = ["AXStaticText", "AXImage"]
 /// Depth-first list of the meaningful elements, anonymous containers collapsed.
 public func flatten(_ root: RawNode) -> [Node] {
   var out: [Node] = []
-  func walk(_ n: RawNode, _ depth: Int) {
+  func walk(_ n: RawNode, _ depth: Int, _ web: Bool) {
     if noiseRoles.contains(n.role) { return }
+    // In a page every element offers a context menu: not worth listing, and it would keep layout groups.
+    let web = web || n.role == "AXWebArea"
     // A menu separator: an untitled, disabled item.
     if n.role == "AXMenuItem", n.title?.isEmpty ?? true, n.children.isEmpty, n.flags.contains("disabled") { return }
     var n = n
+    if web { n.actions.removeAll { $0 == "AXShowMenu" } }
+    if n.title?.isEmpty == true { n.title = nil }  // pages give layout groups "" rather than no label
+    if n.value?.isEmpty == true { n.value = nil }
     // An unlabeled element whose children are only text/images: their text becomes its label.
     if n.title == nil, n.value == nil, !n.children.isEmpty, !decorRoles.contains(n.role),
        n.children.allSatisfy({ decorRoles.contains($0.role) && $0.children.isEmpty }) {
@@ -50,14 +55,14 @@ public func flatten(_ root: RawNode) -> [Node] {
         .first { !$0.isEmpty }
       if n.title != nil { n.children = [] }
     }
-    let anonymous = containerRoles.contains(n.role) && n.title == nil && n.value == nil
+    let anonymous = (containerRoles.contains(n.role) || web && n.role == "AXList") && n.title == nil && n.value == nil
       && n.actions.allSatisfy(defaultActions.contains)
-    if anonymous { return n.children.forEach { walk($0, depth) } }
+    if anonymous { return n.children.forEach { walk($0, depth, web) } }
     out.append(Node(id: n.id, depth: depth, role: n.role, title: n.title, value: n.value,
                     actions: n.actions, flags: n.flags))
-    n.children.forEach { walk($0, depth + 1) }
+    n.children.forEach { walk($0, depth + 1, web) }
   }
-  walk(root, 0)
+  walk(root, 0, false)
   return out
 }
 
@@ -98,12 +103,16 @@ func excerpts(_ old: String, _ new: String, max: Int = 80) -> (old: String, new:
 }
 
 /// `  [e3] TextField "Name" = "Bob" {focused} (ShowMenu)`
-public func line(_ n: Node) -> String { String(repeating: "  ", count: n.depth) + "[\(n.id)] " + body(n) }
+public func line(_ n: Node) -> String { line(n, full: false) }
+/// `full`: titles and values whole, not cut at 80 characters (reading text, e.g. a web page).
+public func line(_ n: Node, full: Bool) -> String {
+  String(repeating: "  ", count: n.depth) + "[\(n.id)] " + body(n, max: full ? Int.max : 80)
+}
 
-func body(_ n: Node, quotedValue: String? = nil) -> String {
+func body(_ n: Node, quotedValue: String? = nil, max: Int = 80) -> String {
   var s = short(n.role)
-  if let t = n.title, !t.isEmpty { s += " " + quote(t) }
-  if let v = n.value, !v.isEmpty { s += " = " + (quotedValue ?? quote(v)) }
+  if let t = n.title, !t.isEmpty { s += " " + quote(t, max: max) }
+  if let v = n.value, !v.isEmpty { s += " = " + (quotedValue ?? quote(v, max: max)) }
   if !n.flags.isEmpty { s += " {" + n.flags.joined(separator: ",") + "}" }
   let extra = n.actions.filter { !defaultActions.contains($0) }.map(actionLabel)
   if !extra.isEmpty { s += " (" + extra.joined(separator: ",") + ")" }
@@ -247,6 +256,7 @@ public func toScreen(x: Double, y: Double, bounds: (x: Double, y: Double, w: Dou
 
 /// `list` holds app names or bundle ids (case-insensitive); "*" allows every app.
 public func isAllowed(name: String, bundleID: String?, list: [String]) -> Bool {
+  if isHardBlocked(bundleID) { return false }
   let want = Set([name, bundleID ?? ""].map { $0.lowercased() })
   return list.contains { $0 == "*" || want.contains($0.lowercased()) }
 }
@@ -341,4 +351,134 @@ public func mayMoveFocus(_ k: KeyCombo) -> Bool {
   if k.flags & (command | control | option) != 0 { return true }
   let printable = (0...51).contains(Int(k.code)) && ![36, 48, 49].contains(k.code)  // not return, tab, space
   return !printable
+}
+
+/// Apps Claude never controls, whatever the allowlist says: password stores and security prompts, terminals
+/// and scripting tools (they would run anything outside Claude's own permission checks), System Settings,
+/// and Claude itself (its permission prompts are the user's).
+public let hardBlocked: Set<String> = [
+  "com.apple.keychainaccess", "com.apple.passwords", "com.apple.securityagent", "com.apple.loginwindow",
+  "com.agilebits.onepassword7", "com.1password.1password", "com.bitwarden.desktop",
+  "com.apple.terminal", "com.googlecode.iterm2", "dev.warp.warp-stable", "com.mitchellh.ghostty",
+  "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm",
+  "com.apple.scripteditor2", "com.apple.automator", "com.apple.shortcuts",
+  "com.apple.systempreferences", "com.anthropic.claudefordesktop",
+  // Editors with a built-in terminal.
+  "com.microsoft.vscode", "com.microsoft.vscodeinsiders", "com.todesktop.230313mt7fbt9", "com.exafunction.windsurf",
+  "dev.zed.zed", "dev.zed.zed-preview", "com.vscodium", "com.apple.dt.xcode", "com.google.android.studio",
+]
+
+public func isHardBlocked(_ bundleID: String?) -> Bool {
+  bundleID.map { hardBlocked.contains($0.lowercased()) || $0.lowercased().hasPrefix("com.jetbrains.") } ?? false
+}
+
+/// Allowlist lines as (entry, whether its "# ok:<signature>" matches). The signature is made by the permission
+/// dialog with a key only ghosthand holds, so an entry written any other way (an editor driven by the model)
+/// does not count until the user confirms it in the dialog.
+private func allowLines(_ text: String, sign: (String) -> String) -> [(String, Bool)] {
+  text.split(whereSeparator: \.isNewline).compactMap { l in
+    let hash = l.firstIndex(of: "#") ?? l.endIndex
+    let entry = l[..<hash].trimmingCharacters(in: .whitespaces)
+    guard !entry.isEmpty else { return nil }
+    let comment = hash < l.endIndex ? l[l.index(after: hash)...].trimmingCharacters(in: .whitespaces) : ""
+    let sig = comment.split(separator: " ").first.flatMap { $0.hasPrefix("ok:") ? String($0.dropFirst(3)) : nil }
+    return (entry, sig == sign(entry))
+  }
+}
+
+public func trustedEntries(_ text: String, sign: (String) -> String) -> [String] {
+  allowLines(text, sign: sign).filter(\.1).map(\.0)
+}
+
+public func untrustedEntries(_ text: String, sign: (String) -> String) -> [String] {
+  allowLines(text, sign: sign).filter { !$0.1 }.map(\.0)
+}
+
+public func signedLine(_ entry: String, note: String, sign: (String) -> String) -> String {
+  "\(entry)  # ok:\(sign(entry)) \(note)"
+}
+
+// MARK: - Reading text
+
+/// Inline content of a page: runs of these read as one sentence.
+let inlineRoles: Set = ["AXStaticText", "AXLink", "AXImage"]
+/// Structure that adds nothing to reading: walked through without a line.
+let passRoles = containerRoles.union(["AXWebArea", "AXList", "AXTable", "AXRow", "AXCell", "AXColumn", "AXOutline"])
+
+/// The tree as reading text: each paragraph one line with its links inline as [text](ref), headings as "# text",
+/// other elements (buttons, fields, windows) as their usual line without indentation.
+public func readLines(_ root: RawNode) -> [String] {
+  var out: [String] = []
+  func plain(_ n: RawNode) -> String {
+    n.role == "AXStaticText" ? (n.value ?? n.title ?? "") : n.children.map(plain).joined()
+  }
+  func inline(_ n: RawNode) -> String {
+    switch n.role {
+    case "AXStaticText": return n.value ?? n.title ?? ""
+    case "AXLink":
+      let t = n.title.flatMap { $0.isEmpty ? nil : $0 } ?? plain(n)
+      return "[\(tidy(t))](\(n.id))"
+    case "AXImage": return n.title.flatMap { $0.isEmpty ? nil : "[image: \($0)]" } ?? ""
+    default: return n.children.map(inline).joined()
+    }
+  }
+  /// A container holding only inline content: one paragraph.
+  func paragraph(_ n: RawNode) -> Bool {
+    containerRoles.contains(n.role) && !n.children.isEmpty
+      && n.children.allSatisfy { inlineRoles.contains($0.role) || paragraph($0) }
+  }
+  func emit(_ s: String) { let t = tidy(s); if !t.isEmpty { out.append(t) } }
+  func walk(_ n: RawNode, _ web: Bool) {
+    if noiseRoles.contains(n.role) { return }
+    let web = web || n.role == "AXWebArea"
+    if n.role == "AXHeading" {
+      let level = min(max(Int(n.value ?? "") ?? 2, 1), 6)
+      let t = tidy(n.children.isEmpty ? (n.title ?? "") : n.children.map(inline).joined())
+      if !t.isEmpty { out.append(String(repeating: "#", count: level) + " " + t) }
+      return
+    }
+    if paragraph(n) { return emit(inline(n)) }
+    if passRoles.contains(n.role) {
+      var run = ""
+      for c in n.children {
+        if inlineRoles.contains(c.role) { run += inline(c); continue }
+        emit(run)
+        run = ""
+        walk(c, web)
+      }
+      return emit(run)
+    }
+    if inlineRoles.contains(n.role) { return emit(inline(n)) }
+    let decor = !n.children.isEmpty && n.children.allSatisfy { decorRoles.contains($0.role) }
+    let title = n.title ?? (decor ? tidy(plain(n)) : nil)
+    let shown = Node(id: n.id, depth: 0, role: n.role, title: title, value: n.value,
+                     actions: web ? n.actions.filter { $0 != "AXShowMenu" } : n.actions, flags: n.flags)
+    out.append("[\(n.id)] " + body(shown))
+    if !decor { n.children.forEach { walk($0, web) } }
+  }
+  walk(root, false)
+  return out
+}
+
+/// Whitespace runs as one space, trimmed.
+func tidy(_ s: String) -> String {
+  s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+}
+
+/// The diff, or for a change too large to list (a new page or window) its size and the new windows and headings.
+public func briefDiff(_ d: Diff, limit: Int) -> String {
+  let total = d.added.count + d.removed.count + d.changed.count
+  if total <= limit { return formatDiff(d) }
+  let key: Set = ["AXWindow", "AXSheet", "AXWebArea", "AXHeading"]
+  let shown = d.added.filter { key.contains($0.role) }.prefix(6).map { "+ [\($0.id)] " + body($0) }
+  return (["Large change: +\(d.added.count) -\(d.removed.count) ~\(d.changed.count) (a new page, window or view)."]
+    + shown + ["Read it with snapshot: read: true for a page, or find."]).joined(separator: "\n")
+}
+
+/// Every entry of an allowlist signed (comments and blank lines kept); any line ending in, "\n" out.
+public func signAll(_ text: String, note: String, sign: (String) -> String) -> String {
+  text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { l -> String in
+    let entry = l[..<(l.firstIndex(of: "#") ?? l.endIndex)].trimmingCharacters(in: .whitespaces)
+    return entry.isEmpty ? String(l) : signedLine(entry, note: note, sign: sign)
+  }.joined(separator: "\n")
 }

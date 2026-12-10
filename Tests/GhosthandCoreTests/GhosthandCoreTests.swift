@@ -312,3 +312,111 @@ private func raw(_ id: String, _ role: String, _ title: String? = nil, value: St
     }
   }
 }
+
+@Suite struct NeverControlled {
+  @Test func credentialTerminalSettingsAndClaudeAppsAreBlocked() {
+    for b in ["com.apple.Terminal", "com.googlecode.iterm2", "com.apple.keychainaccess", "com.apple.Passwords",
+              "com.apple.systempreferences", "com.1password.1password", "com.anthropic.claudefordesktop",
+              "com.apple.ScriptEditor2", "com.apple.shortcuts"] {
+      #expect(isHardBlocked(b), "\(b)")
+    }
+  }
+  @Test func ordinaryAppsAreNot() {
+    for b in ["com.apple.Safari", "com.microsoft.edgemac", "com.apple.TextEdit", nil] { #expect(!isHardBlocked(b)) }
+  }
+  @Test func evenAStarAllowlistDoesNotAllowThem() {
+    #expect(!isAllowed(name: "Terminal", bundleID: "com.apple.Terminal", list: ["*"]))
+    #expect(isAllowed(name: "Safari", bundleID: "com.apple.Safari", list: ["*"]))
+  }
+}
+
+@Suite struct FullText {
+  @Test func aFullLineKeepsLongText() {
+    let text = "This domain is for use in documentation examples without needing permission. " +
+      String(repeating: "More words follow here. ", count: 10) + "THE END"
+    let n = Node(id: "e9", depth: 1, role: "AXStaticText", title: nil, value: text, actions: [], flags: [])
+    #expect(line(n, full: true).hasSuffix("THE END\""))
+    #expect(!line(n).contains("THE END"))
+  }
+}
+
+@Suite struct SignedAllowList {
+  private let sign = { (e: String) in "s" + e.lowercased() }  // stand-in for the HMAC
+  @Test func onlyEntriesWithAValidSignatureCount() {
+    let text = "TextEdit  # ok:stextedit\nCalculator\n*  # ok:wrong\nFinder # note\n"
+    #expect(trustedEntries(text, sign: sign) == ["TextEdit"])
+    #expect(untrustedEntries(text, sign: sign) == ["Calculator", "*", "Finder"])
+  }
+  @Test func signingALineKeepsItsEntryAndNote() {
+    #expect(signedLine("Safari", note: "from the dialog", sign: sign) == "Safari  # ok:ssafari from the dialog")
+    #expect(trustedEntries(signedLine("Safari", note: "x", sign: sign), sign: sign) == ["Safari"])
+  }
+  @Test func editorsWithTerminalsAreBlocked() {
+    for b in ["com.microsoft.VSCode", "com.todesktop.230313mt7fbt9", "com.jetbrains.pycharm", "dev.zed.Zed"] {
+      #expect(isHardBlocked(b), "\(b)")
+    }
+  }
+}
+
+@Suite struct WebReading {
+  func n(_ id: String, _ role: String, _ title: String? = nil, _ value: String? = nil,
+         _ kids: [RawNode] = [], actions: [String] = ["AXShowMenu"]) -> RawNode {
+    RawNode(id: id, role: role, title: title, value: value, actions: actions, flags: [], children: kids)
+  }
+  var page: RawNode {
+    n("e1", "AXWindow", "Wiki", nil, [
+      n("e2", "AXButton", "Back", actions: ["AXPress"]),
+      n("e3", "AXWebArea", "Screen reader", nil, [
+        n("e4", "AXHeading", nil, "1", [n("e5", "AXStaticText", nil, "Screen reader", actions: [])]),
+        n("e6", "AXGroup", nil, nil, [
+          n("e7", "AXStaticText", nil, "A ", actions: []),
+          n("e8", "AXLink", "screen reader", nil, [n("e9", "AXStaticText", nil, "screen reader", actions: [])]),
+          n("e10", "AXStaticText", nil, " reads text.", actions: []),
+        ]),
+        n("e11", "AXGroup", "", "", [n("e12", "AXList", nil, "", [
+          n("e13", "AXGroup", nil, nil, [n("e14", "AXLink", "Article")]),
+        ])]),
+        n("e15", "AXTextField", "Search", nil, [], actions: ["AXShowMenu", "AXConfirm"]),
+      ]),
+    ], actions: [])
+  }
+  @Test func showMenuInPagesIsNoise() {
+    let lines = flatten(page).map(line)
+    #expect(!lines.contains { $0.contains("ShowMenu") })
+    #expect(!lines.contains { $0.contains("] Group") || $0.contains("] List") })
+    #expect(lines.contains { $0.contains("TextField \"Search\" (Confirm)") })
+  }
+  @Test func readingTextMergesParagraphsAndKeepsRefs() {
+    #expect(readLines(page) == [
+      "[e1] Window \"Wiki\"",
+      "[e2] Button \"Back\"",
+      "# Screen reader",
+      "A [screen reader](e8) reads text.",
+      "[Article](e14)",
+      "[e15] TextField \"Search\" (Confirm)",
+    ])
+  }
+  @Test func largeDiffIsSummarized() {
+    let added = (0..<100).map { Node(id: "e\($0)", depth: 1, role: $0 == 0 ? "AXHeading" : "AXStaticText",
+                                      title: $0 == 0 ? "News" : nil, value: "t\($0)", actions: [], flags: []) }
+    let removed = [Node(id: "x1", depth: 0, role: "AXStaticText", title: nil, value: "old", actions: [], flags: [])]
+    let s = briefDiff(diff(old: removed, new: added), limit: 40)
+    #expect(s.split(separator: "\n").count < 10)
+    #expect(s.contains("+100") && s.contains("-1") && s.contains("Heading \"News\""))
+    let small = diff(old: removed, new: Array(added.prefix(3)))
+    #expect(briefDiff(small, limit: 40) == formatDiff(small))
+  }
+}
+
+@Suite struct SigningExistingFile {
+  private let sign = { (e: String) in "s" + e.lowercased() }
+  @Test func everyLineIsSignedWhateverTheLineEnding() {
+    let out = signAll("TextEdit\r\nCalculator\n# a comment\n\nFinder  # old note\n", note: "n", sign: sign)
+    #expect(trustedEntries(out, sign: sign) == ["TextEdit", "Calculator", "Finder"])
+    #expect(out.contains("# a comment"))
+  }
+  @Test func moreEditorsWithTerminalsAreBlocked() {
+    #expect(isHardBlocked("com.google.android.studio"))
+    #expect(isHardBlocked("dev.zed.Zed-Preview"))
+  }
+}

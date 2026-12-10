@@ -4,6 +4,7 @@
 # Leaves Calculator's display changed and closes the TextEdit document it creates without saving.
 set -u
 BIN="${1:-$(dirname "$0")/../.build/release/ghosthand}"
+export GHOSTHAND_ASK=0  # never show the permission dialog during tests: unlisted apps are refused
 coproc AX { "$BIN" 2>/dev/null; }
 n=0 pass=0 fail=0
 
@@ -48,7 +49,7 @@ rpc act '{"app":"Calculator","actions":[{"key":"ctrl+f2"}]}'; o=$OUT
 [ "$ERR" = true ] && grep -q "is blocked" <<<"$o"; check "menu-bar keyboard focus key blocked" $? "$o"
 
 # 3. Apps outside the allowlist are refused.
-rpc snapshot '{"app":"Finder"}'; o=$OUT
+rpc snapshot '{"app":"Music"}'; o=$OUT
 [ "$ERR" = true ] && grep -q "not in the allowlist" <<<"$o"; check "non-allowlisted app refused" $? "$o"
 
 # 4. Screenshot + background coordinate click (never a raw click into whatever is on top).

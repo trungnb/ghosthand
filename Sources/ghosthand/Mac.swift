@@ -96,12 +96,16 @@ let allowFile = ProcessInfo.processInfo.environment["GHOSTHAND_ALLOW_FILE"].map 
   ?? configDir.appendingPathComponent("allow")
 
 /// Re-read on every call, so edits apply without a restart.
+/// Only entries the permission dialog signed count; a test allowlist (GHOSTHAND_ALLOW_FILE) is taken as is.
 func allowList() -> [String] {
-  parseAllowList((try? String(contentsOf: allowFile, encoding: .utf8)) ?? "")
+  let text = (try? String(contentsOf: allowFile, encoding: .utf8)) ?? ""
+  return testAllowFile ? parseAllowList(text) : trustedEntries(text, sign: AllowKey.sign)
 }
 
+let testAllowFile = ProcessInfo.processInfo.environment["GHOSTHAND_ALLOW_FILE"] != nil
+
 func allowed(_ app: NSRunningApplication) -> Bool {
-  isAllowed(name: app.localizedName ?? "", bundleID: app.bundleIdentifier, list: allowList())
+  allowedNow(name: app.localizedName ?? "", bundleID: app.bundleIdentifier)
 }
 
 func regularApps() -> [NSRunningApplication] {
@@ -116,6 +120,18 @@ func pause(_ s: Double) {
   }
 }
 
+/// Some apps bring themselves forward when acted on (Chromium on an AX focus change, apps on launch). When `app`
+/// took the front from the user's app, gives it back; true if it did.
+@discardableResult
+func giveFocusBack(to user: NSRunningApplication?, from app: NSRunningApplication) -> Bool {
+  guard let user, user.processIdentifier != app.processIdentifier, user.processIdentifier != getpid() else { return false }
+  let front = Waker.frontPid() == app.processIdentifier
+    || NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
+  guard front else { return false }
+  user.activate(options: [])
+  return true
+}
+
 /// Finds a running app by name, bundle id or pid; launches it in the background if needed.
 func resolveApp(_ query: String) throws -> NSRunningApplication {
   let q = query.lowercased()
@@ -127,26 +143,43 @@ func resolveApp(_ query: String) throws -> NSRunningApplication {
     app = found
   } else {
     let ws = NSWorkspace.shared
+    // Running under another name ("Code" for Visual Studio Code, a localized name): that instance, not a launch.
+    if let b = Bundle(url: ws.urlForApplication(withBundleIdentifier: query) ?? URL(fileURLWithPath: "/")),
+       let id = b.bundleIdentifier,
+       let running = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: {
+         $0.activationPolicy == .regular }) {
+      try permit(name: running.localizedName ?? query, bundleID: id, icon: running.icon)
+      return running
+    }
     guard let url = ws.urlForApplication(withBundleIdentifier: query)
       ?? ws.fullPath(forApplication: query).map(URL.init(fileURLWithPath:)) else {
       throw Fail("No running or installed app \"\(query)\". apps lists running ones.")
     }
     let b = Bundle(url: url)
-    let name = b?.object(forInfoDictionaryKey: "CFBundleName") as? String ?? query
-    guard isAllowed(name: name, bundleID: b?.bundleIdentifier, list: allowList()) else { throw notAllowed(name) }
+    let name = url.deletingPathExtension().lastPathComponent  // as running apps are named ("Microsoft Edge", not "Edge")
+    try permit(name: name, bundleID: b?.bundleIdentifier, icon: NSWorkspace.shared.icon(forFile: url.path))
     let cfg = NSWorkspace.OpenConfiguration()
     cfg.activates = false
+    if let id = b?.bundleIdentifier,
+       let running = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: {
+         $0.activationPolicy == .regular }) {
+      return running  // already running under another name: the user's instance, never "launched by Claude"
+    }
+    let userApp = ws.frontmostApplication, before = Set(regularApps().map(\.processIdentifier))
     ws.openApplication(at: url, configuration: cfg)
     var launched: NSRunningApplication?
     for _ in 0..<50 where launched == nil {
       pause(0.2)
-      launched = regularApps().first { $0.bundleIdentifier == b?.bundleIdentifier }
+      launched = regularApps().first { b?.bundleIdentifier != nil ? $0.bundleIdentifier == b?.bundleIdentifier
+                                                                  : $0.bundleURL == url }
     }
     guard let l = launched else { throw Fail("\(name) did not start within 10 s.") }
     pause(1)
+    giveFocusBack(to: userApp, from: l)  // some apps activate themselves on launch despite activates = false
+    if !before.contains(l.processIdentifier) { Opened.launchedApp(l.processIdentifier) }
     app = l
   }
-  guard allowed(app) else { throw notAllowed(app.localizedName ?? query) }
+  try permit(name: app.localizedName ?? query, bundleID: app.bundleIdentifier, icon: app.icon)
   return app
 }
 
@@ -170,6 +203,7 @@ final class AppState {
   var ids: [ElKey: String] = [:]
   var byId: [String: AXUIElement] = [:]
   var last: [Node]?
+  var raw: [RawNode] = []  // the latest snapshot before flattening, for reading text
   var sig: [String: String] = [:]  // ref -> role|title|description at snapshot time
   var window: String?, menubar = false  // how the latest snapshot was taken
   var shotWindow: CGWindowID?
@@ -341,6 +375,12 @@ func windows(_ appEl: AXUIElement, _ sel: String?) throws -> [AXUIElement] {
     return Array(all.prefix(1))  // this Space's windows first (coordinate clicks need one)
   }
   if sel == "all" { return all }
+  if sel.hasPrefix("#"), let id = CGWindowID(sel.dropFirst()) {
+    guard let w = all.first(where: { RemoteAX.windowID($0) == id }) else {
+      throw Fail("Window \(sel) is gone (closed?). snapshot with window \"all\" lists the windows.")
+    }
+    return [w]
+  }
   if let i = Int(sel) {
     guard i > 0, all.indices.contains(i - 1) else { throw Fail("No window \(i); the app has \(all.count).") }
     return [all[i - 1]]
@@ -399,6 +439,7 @@ func snapshot(_ app: NSRunningApplication, window: String?, menubar: Bool) throw
     if get(6) as? Bool == false { flags.append("disabled") }
     if get(8) as? Bool == true { flags.append("selected") }
     if secure { flags.append("secure") }
+    if r == "AXWindow", let id = RemoteAX.windowID(el) { flags.append("#\(id)") }  // stable, unlike its title
     var title = [get(2), get(3), get(5)].compactMap { $0 as? String }.first { !$0.isEmpty }
     if title == nil, let sub = get(1) as? String, r == "AXButton" { title = short(sub) }  // CloseButton…
     if title == nil { title = derived }
@@ -410,7 +451,9 @@ func snapshot(_ app: NSRunningApplication, window: String?, menubar: Bool) throw
                    children: descend ? kids.compactMap { build($0, depth + 1, ctx) } : [])
   }
 
-  let nodes = roots.compactMap { build($0, 0, nil) }.flatMap(flatten)
+  let raw = roots.compactMap { build($0, 0, nil) }
+  let nodes = raw.flatMap(flatten)
+  st.raw = raw
   Prof.mark("  snapshot: build \(count) elements")
   let name = app.localizedName ?? "The app"
   st.partial = slow
@@ -474,6 +517,7 @@ enum Changes {
 /// Drops what was known about a process that quit (its pid can be reused).
 func forget(_ pid: pid_t) {
   Changes.forget(pid)
+  Opened.forget(pid)
   (states[pid], shortcutCache[pid]) = (nil, nil)
   electronTried.remove(pid)
 }
@@ -565,6 +609,11 @@ func refuseSecure(_ el: AXUIElement) throws {
 
 /// Menu items whose shortcut is a blocked combo (Quit, Log Out, Force Quit, Hide Others) and the
 /// app menu's Services submenu (acts on other apps) are never pressed.
+/// An item of the menu bar's menus (not a context menu).
+func inMenuBar(_ el: AXUIElement) -> Bool {
+  ancestors(el, limit: 12).contains { role($0) == "AXMenuBar" }
+}
+
 func refuseBlockedMenu(_ el: AXUIElement) throws {
   if role(el) == "AXMenuBarItem" || (role(el) == "AXMenuItem" && !children(el).isEmpty) {
     throw Fail("Opening menus is not allowed (the keyboard could then reach the Apple menu); press the command " +
@@ -675,11 +724,38 @@ func serviceShortcuts() -> [KeyCombo] {
 let textRoles: Set = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
 
 /// Press without moving the mouse: AXPress, else focus a text field, else select a row.
-func press(_ el: AXUIElement) throws -> String {
+/// Focusing a field in another window of the app the user is in would pull their focus there.
+func refuseFocusSteal(_ app: NSRunningApplication, _ el: AXUIElement) throws {
+  guard app.isActive, !sameWindow(windowOf(el), elAttr(axApp(app), "AXFocusedWindow")) else { return }
+  throw Fail("The user is working in another window of \(app.localizedName ?? "this app"); focusing this " +
+             "element would take their focus. Use set, or wait.")
+}
+
+/// Menu commands act on the app's main window. When the call works in a window of its own, that window has to
+/// be the main one: raised within the app if the user is elsewhere, refused if the user is in the app.
+func readyForMenu(_ app: NSRunningApplication) throws {
+  guard let w = workWindow else { return }
+  let appEl = axApp(app)
+  if sameWindow(elAttr(appEl, "AXMainWindow"), w) { return }
+  if app.isActive {
+    throw Fail("Menu commands would act on the user's window (they are in \(app.localizedName ?? "the app")); " +
+               "use refs in your window instead, or wait.")
+  }
+  AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+  pause(0.15)
+  guard sameWindow(elAttr(appEl, "AXMainWindow"), w) else {
+    throw Fail("Your window could not be made the app's main window, so a menu command could hit another " +
+               "window; use refs in your window instead.")
+  }
+}
+
+func press(_ app: NSRunningApplication, _ el: AXUIElement) throws -> String {
   try refuseSecure(el)
   try refuseBlockedMenu(el)
   let r = role(el)
+  if r == "AXMenuItem", inMenuBar(el) { try readyForMenu(app) }
   if textRoles.contains(r) {
+    try refuseFocusSteal(app, el)
     if setAttr(el, "AXFocused", kCFBooleanTrue) == .success { return "focused" }
   }
   let actions = actionNames(el)
@@ -717,8 +793,14 @@ func owner(_ el: AXUIElement) -> pid_t {
 
 func short(_ r: String) -> String { r.hasPrefix("AX") ? String(r.dropFirst(2)) : r }
 
-func setValue(_ el: AXUIElement, _ value: String) throws -> String {
+func setValue(_ app: NSRunningApplication, _ el: AXUIElement, _ value: String) throws -> String {
   try refuseSecure(el)
+  // Some fields (Safari's address bar) only take a new value in editing mode: focus them first, unless the
+  // user is in another window of this app (focusing would pull theirs).
+  if textRoles.contains(role(el)), attr(el, "AXFocused") as? Bool == false,
+     !app.isActive || sameWindow(windowOf(el), elAttr(axApp(app), "AXFocusedWindow")) {
+    setAttr(el, "AXFocused", kCFBooleanTrue)
+  }
   let err = setAttr(el, "AXValue", value as CFString)
   guard err == .success else { throw Fail("The value can't be set here (AX error \(err.rawValue)); try type.") }
   let now = attr(el, "AXValue") as? String
@@ -742,8 +824,20 @@ func awaitKeys(_ pid: pid_t) {
   }
 }
 
-/// Where key events will go: `el` (focused first) or the app's focused element; never unknown or a
-/// password field.
+/// The window an act call names (its `window`), if any: its keys must not land in another window of the app,
+/// such as the user's own browser window.
+var workWindow: AXUIElement?
+
+func windowOf(_ el: AXUIElement) -> AXUIElement? { role(el) == "AXWindow" ? el : elAttr(el, "AXWindow") }
+
+func sameWindow(_ a: AXUIElement?, _ b: AXUIElement?) -> Bool {
+  guard let a, let b else { return false }
+  if let x = RemoteAX.windowID(a), let y = RemoteAX.windowID(b) { return x == y }
+  return CFEqual(a, b)
+}
+
+/// Where key events will go: `el` (focused first) or the app's focused element; never unknown, a password
+/// field, or a window other than the one the call works in.
 func keyTarget(_ app: NSRunningApplication, _ el: AXUIElement?, menuOK: Bool = false) throws -> AXUIElement {
   awaitKeys(app.processIdentifier)
   let appEl = axApp(app)
@@ -751,6 +845,11 @@ func keyTarget(_ app: NSRunningApplication, _ el: AXUIElement?, menuOK: Bool = f
   if let el {
     try refuseSecure(el)
     if !inside(elAttr(appEl, "AXFocusedUIElement")) {
+      // The user is in this app, in another window: focusing the field would pull their window's focus.
+      if app.isActive, !sameWindow(windowOf(el), elAttr(appEl, "AXFocusedWindow")) {
+        throw Fail("The user is working in another window of \(app.localizedName ?? "this app"); keys can't " +
+                   "reach this field without taking their focus. Use set, or type with a ref, or wait.")
+      }
       setAttr(el, "AXFocused", kCFBooleanTrue)
       for _ in 0..<6 where !inside(elAttr(appEl, "AXFocusedUIElement")) { pause(0.05) }
       guard inside(elAttr(appEl, "AXFocusedUIElement")) else {
@@ -762,6 +861,10 @@ func keyTarget(_ app: NSRunningApplication, _ el: AXUIElement?, menuOK: Bool = f
     throw Fail("The app's focused element can't be read, so keys could land anywhere; pass a ref.")
   }
   try refuseSecure(f)
+  if let w = workWindow, !sameWindow(windowOf(f), w) {
+    throw Fail("Keyboard focus is in another window of the app (perhaps the user's), so keys were not sent. " +
+               "Pass a ref in your window, or use set.")
+  }
   // An open menu: arrow keys could walk into the Apple menu. Only Escape (to close it) goes there.
   if !menuOK, ancestors(f, limit: 8).contains(where: { role($0).hasPrefix("AXMenu") }) {
     throw Fail("A menu is open; only escape is sent to it. Use menu or press a menu item ref instead.")
@@ -784,7 +887,8 @@ func typeText(_ app: NSRunningApplication, _ el: AXUIElement?, _ text: String) t
     pause(0.15)  // some apps update the value asynchronously
     if let now = attr(t, "AXValue") as? String, now != before { return "inserted \(text.count) characters" }
     // Accepted but not visible: never type it again as keys (it could go in twice).
-    return "inserted \(text.count) characters (unverified: the field's value did not change; check the diff)"
+    return "inserted \(text.count) characters (unverified: the field's value did not change; check the diff. " +
+      "Web page fields often ignore this: use set with the whole new value)"
   }
   if hasControlCharacters(text) {
     throw Fail("This field needs key events, and the text has tab/return/control characters that would move " +
@@ -856,12 +960,16 @@ func selectText(_ el: AXUIElement, _ text: String, cursor: String?) throws -> St
   return cursor.map { "caret \($0) \"\(text)\"" } ?? "selected \"\(text)\""
 }
 
-func perform(_ el: AXUIElement, _ name: String) throws -> String {
+func perform(_ app: NSRunningApplication, _ el: AXUIElement, _ name: String) throws -> String {
   try refuseSecure(el)
   try refuseBlockedMenu(el)
   let have = actionNames(el)
   guard let a = have.first(where: { $0 == name || $0 == "AX" + name || actionLabel($0) == name }) else {
     throw Fail("No \(name) here; available: \(have.isEmpty ? "none" : have.map(actionLabel).joined(separator: ", ")).")
+  }
+  if inMenuBar(el) { try readyForMenu(app) }  // a menu command acts on the main window, as with press
+  if a == "AXRaise", app.isActive {
+    throw Fail("Raising a window of \(app.localizedName ?? "the app") would take the user's focus; they are in it.")
   }
   let err = AXUIElementPerformAction(el, a as CFString)
   guard err == .success else { throw Fail("\(a) failed (AX error \(err.rawValue)).") }
@@ -1027,10 +1135,10 @@ func click(_ app: NSRunningApplication, x: Double, y: Double, right: Bool, count
                  "minimized); use refs or the menu bar, or ask the user to show that window.")
     }
     if ancestors(el, limit: 5).contains(where: isSecure) { throw Fail("That point is a password field; ask the user to fill it.") }
-    if right { return try perform(el, "AXShowMenu") }
+    if right { return try perform(app, el, "AXShowMenu") }
     if count == 1 {
       for _ in 0..<4 {
-        do { return try press(el) + " " + short(role(el)) } catch {
+        do { return try press(app, el) + " " + short(role(el)) } catch {
           guard "\(error)".contains("has no press action") else { throw error }  // a refusal: stop
         }
         guard let parent = elAttr(el, "AXParent"), owner(parent) == pid else { break }

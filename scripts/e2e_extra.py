@@ -9,6 +9,7 @@ Usage: scripts/e2e_extra.py [path/to/ghosthand]
 """
 
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -26,8 +27,11 @@ class _Server:
     """One ghosthand process spoken to over stdio."""
 
     def __init__(self, exe: str):
+        # Tests never show the permission dialog: apps not listed are refused.
+        env = dict(os.environ, GHOSTHAND_ASK='0')
         self._proc = subprocess.Popen(
             [exe],
+            env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

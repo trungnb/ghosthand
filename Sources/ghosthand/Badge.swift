@@ -42,6 +42,16 @@ enum Badge {
     controlled[app.processIdentifier] = (app.localizedName ?? "an app", Date(timeIntervalSinceNow: idle))
     showStatus()
     if timer == nil { timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { _ in tick() } }
+    // Already marked (the same window by id, or the app's current one when no window is named): just keep it.
+    // With no window named, the marked one only while it is still the app's focused window.
+    let focused = { elAttr(axApp(app), "AXFocusedWindow").flatMap(RemoteAX.windowID) }
+    let known = sel.flatMap { $0.hasPrefix("#") ? CGWindowID($0.dropFirst()) : nil }
+      ?? (sel == nil ? current[app.processIdentifier].flatMap { $0 == focused() ? $0 : nil } : nil)
+    if let id = known, let o = overlays[id] {
+      current[app.processIdentifier] = id
+      o.until = Date(timeIntervalSinceNow: idle)
+      return
+    }
     guard let axWin = try? windows(axApp(app), sel).first,
           let w = try? cgWindow(app, sel, axWin: axWin),
           w.exact || RemoteAX.windowID(axWin).map({ $0 == w.id }) ?? false else { return }  // never another window

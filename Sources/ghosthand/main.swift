@@ -14,6 +14,14 @@ let instructions = """
   3. Menu commands: act {"menu": ["File", "New"]}, or snapshot with menubar: true.
   4. Only when the tree lacks the target (canvas, games): screenshot, then act {"click": [x, y]} with x,y in
      0...1000 over that image (an accessibility press at that point, never the user's mouse).
+  5. Work beside the user in a browser or any multi-window app in a window of your own: open one (e.g. menu
+     File > New Window: act's reply shows it as + Window … {#id}), and pass window "#id" on every call; the
+     user's windows stay untouched.
+     Web pages are in the tree. Go to a URL: set the address field, then action Confirm on it (no Confirm:
+     key return with that ref), then snapshot with wait_for (it returns only the matching lines). Read a page
+     with snapshot read: true (paragraphs whole, links as [text](ref)); add find to get only some lines.
+     Never use screenshot for web pages. Elsewhere text is cut at 80 characters; find shows matches whole.
+  6. When finished with an app, call done: it closes the windows you opened (or quits an app you launched).
   Never repeat a failing action: follow the hint in its error. Stop once the result is visible in the tree.
   """
 
@@ -28,18 +36,20 @@ func object(_ props: [String: Any], required: [String] = []) -> [String: Any] {
 }
 
 let appProp = prop("string", "App name, bundle id or pid. Launched in the background if not running.")
-let windowProp = prop("string", "Window: omitted = focused, \"all\", 1-based number, or part of its title.")
+let windowProp = prop("string", "Window: omitted = focused, \"all\", \"#id\" (the {#id} on its Window line; " +
+                     "stable while it is open), a 1-based number, or part of its title.")
 
 func str(_ a: [String: Any], _ k: String) -> String? { a[k] as? String }
 func app(_ a: [String: Any]) throws -> NSRunningApplication {
   guard let q = str(a, "app") else { throw Fail("Pass app.") }
   Prof.last = Date()
   let ap = try resolveApp(q)
+  Opened.used(ap.processIdentifier)
   Prof.mark("resolveApp")
   Waker.start(ap)  // stopped when the call ends
   Prof.mark("Waker.start")
-  Badge.mark(ap, str(a, "window"))
-  Prof.mark("Badge.mark")
+  let window = str(a, "window")
+  DispatchQueue.main.async { Badge.mark(ap, window) }  // after the reply: the indicator never delays a call
   return ap
 }
 
@@ -71,7 +81,9 @@ let tools: [Tool] = [
     apps.filter { allowed($0) && !$0.isActive }.forEach { Waker.poke($0.processIdentifier) }
     pause(0.05)
     let lines = apps.map { a -> String in
-      guard allowed(a) else { return describe(a) + " — not allowed" }
+      guard allowed(a) else {
+        return describe(a) + " — " + notAllowedYet(name: a.localizedName ?? "", bundleID: a.bundleIdentifier)
+      }
       let el = AXUIElementCreateApplication(a.processIdentifier)
       AXUIElementSetMessagingTimeout(el, 1)
       let wins = (elArray(attr(el, "AXWindows")) ?? []).enumerated()
@@ -89,6 +101,8 @@ let tools: [Tool] = [
          "menubar": prop("boolean", "Also list the menu bar (menu items can be pressed by ref)."),
          "find": prop("string", "Only elements whose role, title or value contains this."),
          "diff": prop("boolean", "Only what changed since this app's previous snapshot."),
+         "read": prop("boolean", "Reading text, best for web pages and documents: each paragraph one line with links " +
+                      "inline as [text](ref), headings as # text, buttons and fields as usual. With find: matching lines."),
          "wait_for": prop("string", "Wait until an element matching this appears (with gone: true, disappears). Checked on each change the app announces, at least every 0.5 s."),
          "gone": prop("boolean", "With wait_for: wait for it to disappear."),
          "timeout": prop("number", "wait_for seconds (default 10)."),
@@ -113,15 +127,39 @@ let tools: [Tool] = [
       }
     }
     states[ap.processIdentifier]?.last = nodes
-    let shown = str(a, "find").map { filter(nodes, query: $0) } ?? nodes
-    let header = "\(describe(ap)) — \(nodes.count) elements" +
-      (states[ap.processIdentifier]?.partial == true ? " (partial: the app answered too slowly; narrow with window)" : "") + (str(a, "find").map { ", \(shown.count) match \"\($0)\"" } ?? "")
+    let read = a["read"] as? Bool ?? false
+    // After wait_for, only what it waited for (the rest is one snapshot away), unless find or read asks otherwise.
+    let query = str(a, "find") ?? (read || a["gone"] as? Bool == true ? nil : str(a, "wait_for"))
+    let shown = query.map { filter(nodes, query: $0) } ?? nodes
+    let full = query != nil  // found lines show their whole text
+    let partial = states[ap.processIdentifier]?.partial == true
+      ? " (partial: the app answered too slowly; narrow with window)" : ""
+    if read {
+      var lines = (states[ap.processIdentifier]?.raw ?? []).flatMap(readLines)
+      if let q = query?.lowercased() { lines = lines.filter { $0.lowercased().contains(q) } }
+      let header = "\(describe(ap)) — reading text, \(lines.count) lines" + partial +
+        (query.map { " matching \"\($0)\"" } ?? "")
+      return text(render(ap, header, lines.joined(separator: "\n"), full: nodes.map(line).joined(separator: "\n")))
+    }
+    let header = "\(describe(ap)) — \(nodes.count) elements" + partial +
+      (query.map { ", \(shown.count) match \"\($0)\"" } ?? "")
     if a["diff"] as? Bool == true, let prev {
       let (d, cut) = cap(formatDiff(diff(old: prev, new: nodes)), bytes: maxBytes)
       return text(header + "\n" + d + (cut ? "\n(diff truncated at 32 KiB; narrow with find)" : ""))
     }
-    return text(render(ap, header, shown.map(line).joined(separator: "\n"),
+    return text(render(ap, header, shown.map { line($0, full: full) }.joined(separator: "\n"),
                        full: nodes.map(line).joined(separator: "\n")))
+  },
+
+  Tool(name: "done",
+       description: "Finished with an app: close the windows you opened in it, or quit it if you launched it " +
+         "and nothing else is open. Also happens by itself after 10 minutes without a call, and when the session ends.",
+       schema: object(["app": prop("string", "App name, bundle id or pid.")], required: ["app"])) { a in
+    let q = (str(a, "app") ?? "").lowercased()
+    guard let ap = regularApps().first(where: {
+      $0.localizedName?.lowercased() == q || $0.bundleIdentifier?.lowercased() == q || "\($0.processIdentifier)" == q
+    }) else { return text("\(str(a, "app") ?? "That app") is not running; nothing to close.") }
+    return text(Opened.close(ap))
   },
 
   Tool(name: "act",
@@ -145,13 +183,20 @@ let tools: [Tool] = [
     guard let actions = a["actions"] as? [[String: Any]], !actions.isEmpty else { throw Fail("Pass actions.") }
     guard actions.count <= 50 else { throw Fail("At most 50 actions per call.") }
     let pid = ap.processIdentifier, window = str(a, "window")
+    workWindow = try window.flatMap { try windows(axApp(ap), $0).first }
+    defer { workWindow = nil }
     if states[pid]?.last == nil { states[pid] = states[pid] ?? AppState() }
-    let frontBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    var userApp = NSWorkspace.shared.frontmostApplication
+    let frontBefore = userApp?.processIdentifier
+    var tookFocus = false
+    let windowsBefore = Opened.ids(pid)
     var log: [String] = [], failed = false
     Changes.watch(pid)  // before acting, so the settle sees what the actions cause
     while CFRunLoopRunInMode(.defaultMode, 0, true) == .handledSource {}  // older notifications land before `began`
     let began = Date()
     for (i, act) in actions.enumerated() {
+      // The app the user is in now (they may have switched since the call began).
+      if let f = NSWorkspace.shared.frontmostApplication, f.processIdentifier != pid { userApp = f }
       let el = { (k: String) throws -> AXUIElement in
         guard let r = act[k] as? String else { throw Fail("\"\(k)\" needs a ref like \"e3\".") }
         let e = try element(ap, r)
@@ -161,28 +206,30 @@ let tools: [Tool] = [
       let opt = { (k: String) throws -> AXUIElement? in try (act[k] as? String).map { try element(ap, $0) } }
       do {
         let r: String
-        if act["press"] != nil { r = try press(el("press")) }
+        if act["press"] != nil { r = try press(ap, el("press")) }
         else if act["set"] != nil {
           guard let v = act["value"] as? String else { throw Fail("set needs a value (\"\" to clear the field).") }
-          r = try setValue(el("set"), v)
+          r = try setValue(ap, el("set"), v)
         }
         else if let t = act["type"] as? String { r = try typeText(ap, opt("ref"), t) }
         else if let k = act["key"] as? String { r = try pressKey(ap, opt("ref"), k, times: act["times"] as? Int ?? 1) }
         else if let t = act["text"] as? String, act["select"] != nil { r = try selectText(el("select"), t, cursor: act["cursor"] as? String) }
-        else if let n = act["name"] as? String, act["action"] != nil { r = try perform(el("action"), n) }
+        else if let n = act["name"] as? String, act["action"] != nil { r = try perform(ap, el("action"), n) }
         else if act["focus"] != nil {
           let e = try el("focus")
           try refuseSecure(e)
+          try refuseFocusSteal(ap, e)
           guard setAttr(e, "AXFocused", kCFBooleanTrue) == .success else { throw Fail("The element did not take focus.") }
           r = "focused"
         }
         else if act["scroll"] != nil { r = try scroll(ap, el("scroll"), act["direction"] as? String ?? "down", pages: act["pages"] as? Double ?? 1) }
-        else if let p = act["menu"] as? [String] { r = try menu(axApp(ap), p) }
+        else if let p = act["menu"] as? [String] { try readyForMenu(ap); r = try menu(axApp(ap), p) }
         else if let xy = act["click"] as? [Double], xy.count == 2 {
           r = try click(ap, x: xy[0], y: xy[1], right: act["right"] as? Bool ?? false,
                         count: act["count"] as? Int ?? 1, foreground: act["foreground"] as? Bool ?? false)
         } else { throw Fail("Unknown action \(act); see the tool description.") }
         log.append("\(i + 1). \(r)")
+        if act["foreground"] as? Bool != true, giveFocusBack(to: userApp, from: ap) { tookFocus = true }
         FileHandle.standardError.write(Data("ghosthand: \(ap.localizedName ?? "") \(act) → \(r)\n".utf8))
       } catch {
         log.append("\(i + 1). FAILED: \(error)" + (i < actions.count - 1 ? " (the rest was not run)" : ""))
@@ -203,7 +250,7 @@ let tools: [Tool] = [
       Badge.mark(ap, window)  // the window may have changed (new window, closed sheet)
       Prof.mark("Badge.mark")
       if let prev {
-        let (d, cut) = cap(formatDiff(diff(old: prev, new: nodes)), bytes: maxBytes)
+        let (d, cut) = cap(briefDiff(diff(old: prev, new: nodes), limit: 40), bytes: maxBytes)
         out += d + (cut ? "\n(diff truncated at 32 KiB; take a snapshot with find to see the rest)" : "")
       } else {
         out += render(ap, describe(ap), nodes.map(line).joined(separator: "\n"))
@@ -212,7 +259,18 @@ let tools: [Tool] = [
       states[pid]?.last = nil
       out += "No snapshot after the actions: \(error)"
     }
-    if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != frontBefore {
+    if giveFocusBack(to: userApp, from: ap) { tookFocus = true }
+    if Opened.ids(pid) != windowsBefore {  // a new window can bring its app forward a moment later
+      pause(0.3)
+      if giveFocusBack(to: userApp, from: ap) { tookFocus = true }
+    }
+    // Windows the actions opened are closed when no longer used; not while the user is in the app, whose new
+    // windows could be theirs.
+    Opened.used(pid, before: frontBefore == pid || ap.isActive ? nil : windowsBefore)
+    if tookFocus {
+      out += "\nNote: \(ap.localizedName ?? "the app") brought itself forward; focus went back to " +
+        "\(userApp?.localizedName ?? "the user's app")."
+    } else if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != frontBefore {
       out += "\nNote: \(front.localizedName ?? "another app") is now frontmost."
     }
     if failed { throw Fail(out) }
@@ -295,8 +353,10 @@ if args.count >= 3, args[1] == "call" {
 
 // Reads stdin on a background thread; handles each message on the main thread, where the app's
 // run loop also keeps NSWorkspace's app list current and draws the badge.
+if !testAllowFile { AllowKey.prepare() }  // before any request (see AllowKey)
 Thread {
   while let l = readLine() { DispatchQueue.main.sync { handle(l) } }
+  DispatchQueue.main.sync { Opened.closeAll() }  // the session ended: close what Claude opened
   exit(0)
 }.start()
 Badge.enabled = ProcessInfo.processInfo.environment["GHOSTHAND_BADGE"] != "0"
