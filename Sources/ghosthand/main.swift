@@ -4,7 +4,7 @@
 import AppKit
 import GhosthandCore
 
-let ghosthandVersion = "1.0.0"
+let ghosthandVersion = "1.0.1"
 let maxBytes = 32 * 1024
 let cacheDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/ghosthand")
 
@@ -329,6 +329,10 @@ func send(_ msg: [String: Any]) {
   FileHandle.standardOutput.write(data)
 }
 
+/// Human-readable tool names for clients that show them (MCP Tool.title and annotations.title).
+let toolTitles = ["apps": "List apps", "snapshot": "Read app UI", "act": "Operate app UI",
+                  "screenshot": "Screenshot a window", "done": "Finish with an app"]
+
 func handle(_ line: String) {
   guard let parsed = try? JSONSerialization.jsonObject(with: Data(line.utf8)) else {
     if !line.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -382,7 +386,10 @@ func handle(_ line: String) {
       ["name": t.name, "description": t.description, "inputSchema": t.schema,
        // Only apps changes nothing: snapshot and screenshot launch an app that is not running. Those three
        // reach web pages and whatever an app sends (act can post or send in a browser or mail app).
-       "annotations": ["readOnlyHint": t.name == "apps",
+       // act can press any button (Delete, Send); done closes windows and quits apps it opened.
+       "title": toolTitles[t.name] ?? t.name,
+       "annotations": ["title": toolTitles[t.name] ?? t.name, "readOnlyHint": t.name == "apps",
+                       "destructiveHint": ["act", "done"].contains(t.name),
                        "openWorldHint": ["act", "snapshot", "screenshot"].contains(t.name)]]
     }
     reply(r)

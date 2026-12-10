@@ -1,0 +1,14 @@
+{
+  "name": "ghosthand",
+  "displayName": "ghosthand",
+  "version": "1.0.1",
+  "description": "Lets Claude operate macOS apps in the background through the accessibility tree: no screenshots needed, and your mouse, keyboard and Space stay yours. Asks before controlling each app.",
+  "author": { "name": "trungnb", "url": "https://github.com/trungnb" },
+  "homepage": "https://github.com/trungnb/ghosthand",
+  "repository": "https://github.com/trungnb/ghosthand",
+  "license": "Apache-2.0",
+  "keywords": ["macos", "accessibility", "desktop", "automation", "computer-use"],
+  "mcpServers": {
+    "ghosthand": { "command": "${CLAUDE_PLUGIN_ROOT}/bin/ghosthand-mcp" }
+  }
+}

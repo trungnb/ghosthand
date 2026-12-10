@@ -8,13 +8,21 @@ instructions are tuned for Claude, and [`agents/desktop.md`](agents/desktop.md) 
 keeps UI trees out of the main conversation. Other MCP clients that run a stdio server work too (Codex and
 Antigravity load it; Cursor is untested), with less testing.
 
-**Status: 1.0.0. Tested on macOS 27.2.1 only** (Apple silicon). Other macOS versions are untested.
+**Status: 1.0.1. Tested on macOS 27.2.1 only** (Apple silicon). Other macOS versions are untested.
 
 Inspired by the computer-use features of assistants such as Codex and Antigravity, and by the open-source
 projects [claude-background-control](https://github.com/lhwlhw0829-cmd/claude-background-control),
 [mcp-server-macos-use](https://github.com/mediar-ai/mcp-server-macos-use) and
 [alt-tab-macos](https://github.com/lwouis/alt-tab-macos). ghosthand's code is its own; see
 [NOTICE](NOTICE).
+
+## Examples
+Ask Claude in plain words; it picks the tools:
+- "In Notes, make a note called Groceries with milk, eggs and bread."
+- "Open example.com in Safari in a window of your own and tell me what the page says."
+- "In Calculator, work out 1234 × 56 and tell me the result."
+- "Which apps are running, and which windows does TextEdit have open?"
+- "In TextEdit, open a new document, write a short thank-you note and leave it unsaved for me."
 
 ## Tools
 | Tool | |
@@ -31,7 +39,21 @@ the app you are using or switches your Space. A real mouse click (`click` with `
 brings the app forward and then restores your app and cursor) is refused unless the server runs with
 `GHOSTHAND_FOREGROUND=1`.
 
-## Install
+## Install as a Claude Code plugin
+In Claude Code (the CLI, or the Code tab of the Claude desktop app), on a Mac:
+```
+/plugin marketplace add trungnb/ghosthand
+/plugin install ghosthand@ghosthand
+```
+This adds the server and the `desktop` subagent. The plugin contains ghosthand's Swift source, not a binary:
+its first start, and the first after each update, compiles it on your Mac with the Swift toolchain
+(`xcode-select --install` if you have neither Xcode nor the Command Line Tools) into the plugin's data folder,
+`~/.claude/plugins/data/<plugin id>/`. That takes 1 to 2 minutes; if the server shows as failed meanwhile,
+reconnect it from `/mcp` once the build is done (the error says so and names the build log). The build uses
+no network: ghosthand has no dependencies. Then grant the permissions below to the app running Claude Code.
+The plugin does not work in claude.ai chat or Cowork: it needs to run on your Mac.
+
+## Install from source
 ```bash
 git clone https://github.com/trungnb/ghosthand && cd ghosthand
 swift build -c release
@@ -93,6 +115,19 @@ the call stops without acting and the assistant makes it again.
 - Other Spaces rely on private macOS functions; a macOS update can break them. Only macOS 27.2.1 is tested.
 - The permission dialog and the Keychain prompt have no automated test, and the dialog's latest changes
   (Allow All Apps, no Tab to the allow buttons) have not been tried by hand yet.
+
+## What it runs, reads and sends
+- Runs: the compiled `ghosthand` server, started by your AI client over stdio; with the plugin, also
+  `bin/ghosthand-mcp`, which compiles the server with `swift build` when needed.
+- Reads: the accessibility tree (and, for `screenshot`, one window's pixels) of apps you allow, only when the
+  assistant calls a tool.
+- Sends: nothing over the network. Tool results (UI text, screenshots) go to your AI client, which sends them to
+  its model like any other tool result. No telemetry, no analytics.
+- Stores, on your Mac only: the allowlist `~/.config/ghosthand/allow` and its signing key in your login
+  Keychain (`ghosthand.allowlist`); the latest full UI tree of each app it read, in
+  `~/Library/Caches/ghosthand/<app>.txt` (readable by you only, overwritten on the next read, so a long
+  snapshot can be searched instead of resent); screenshots only as a temporary file, deleted at once.
+  See [PRIVACY.md](PRIVACY.md).
 
 ## Safety
 - Any app can be controlled, but the first time the assistant asks for one, a dialog of ghosthand's own

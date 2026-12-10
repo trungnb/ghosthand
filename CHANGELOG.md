@@ -2,6 +2,12 @@
 
 All notable changes are listed here. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.0.1 — unreleased
+- Claude Code plugin: `.claude-plugin/plugin.json` with the server and the `desktop` subagent, a marketplace
+  entry, and `bin/ghosthand-mcp`, which compiles the server on first start.
+- Tools carry `title` and `destructiveHint` (true for `act` and `done`).
+- README: example prompts, what ghosthand runs, reads and sends; PRIVACY.md.
+
 ## 1.0.0 — 2026-12-10
 First public release.
 - MCP server over stdio with five tools: `apps`, `snapshot`, `act`, `screenshot`, `done`. Speaks both

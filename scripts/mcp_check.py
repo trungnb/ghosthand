@@ -134,6 +134,14 @@ def main(argv):
     check('act, snapshot, screenshot reach the open world (web pages)',
           hints.get('act') and hints.get('snapshot')
           and hints.get('screenshot') and hints.get('apps') is False, hints)
+    notes = {t['name']: t.get('annotations', {}) for t in tools}
+    check('every tool has an annotation title (directory policy 5E)',
+          all(isinstance(a.get('title'), str) and a['title']
+              for a in notes.values()), notes)
+    harm = {n: a.get('destructiveHint') for n, a in notes.items()}
+    check('act and done may destroy; the rest may not',
+          harm == {'act': True, 'done': True, 'apps': False,
+                   'snapshot': False, 'screenshot': False}, harm)
     empty = [t['name'] for t in tools
              if t['inputSchema'].get('required') == []]
     check('no empty required lists (draft-04 validators reject them)',

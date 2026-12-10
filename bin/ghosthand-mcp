@@ -1,0 +1,52 @@
+#!/bin/sh
+# Starts the ghosthand MCP server for the Claude Code plugin.
+#
+# The plugin ships ghosthand as Swift source, not as a binary. The first start (and the first after each plugin
+# update) compiles it on this Mac with the Swift toolchain into the plugin's data folder: 1 to 2 minutes, no
+# network access (ghosthand has no dependencies). Later starts run the compiled server directly.
+set -u
+
+root="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+data="${CLAUDE_PLUGIN_DATA:-$HOME/Library/Caches/ghosthand-build}"
+build="$data/build"
+exe="$build/release/ghosthand"
+stamp="$data/built-from"   # the source folder the binary was built from; a plugin update changes it
+lock="$data/building"
+log="$data/build.log"
+
+if [ -x "$exe" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$root" ]; then
+  exec "$exe"
+fi
+
+say() { echo "ghosthand: $*" >&2; }
+
+if ! xcrun --find swift >/dev/null 2>&1; then
+  say "building ghosthand needs the Swift toolchain. Install it with: xcode-select --install"
+  exit 1
+fi
+
+mkdir -p "$data"
+# One build at a time. The lock holds the builder's pid, so a build that was killed does not block the next one.
+if ! { [ -f "$lock" ] && kill -0 "$(cat "$lock")" 2>/dev/null; }; then
+  # nohup and a background job: the build goes on if the client gives up waiting and stops this script.
+  nohup sh -c '
+    echo $$ > "$4"
+    if xcrun swift build -c release --package-path "$1" --scratch-path "$2" > "$5" 2>&1; then
+      echo "$1" > "$3"
+    fi
+    rm -f "$4"
+  ' sh "$root" "$build" "$stamp" "$lock" "$log" > /dev/null 2>&1 &
+fi
+
+# Wait inside the client's start-up limit (30 s in Claude Code), then ask for a reconnect.
+i=0
+while [ "$i" -lt 20 ]; do
+  if [ -x "$exe" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$root" ]; then
+    exec "$exe"
+  fi
+  sleep 1
+  i=$((i + 1))
+done
+say "compiling ghosthand for this Mac (first start or after an update, 1 to 2 minutes; log: $log)."
+say "When it has finished, reconnect: /mcp, select the ghosthand server, Reconnect."
+exit 1

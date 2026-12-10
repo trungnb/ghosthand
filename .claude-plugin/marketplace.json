@@ -1,0 +1,15 @@
+{
+  "name": "ghosthand",
+  "owner": {
+    "name": "trungnb",
+    "url": "https://github.com/trungnb"
+  },
+  "description": "ghosthand: background control of macOS apps for Claude Code, through the accessibility tree.",
+  "plugins": [
+    {
+      "name": "ghosthand",
+      "source": "./",
+      "description": "Lets Claude operate macOS apps in the background through the accessibility tree. Asks before controlling each app."
+    }
+  ]
+}

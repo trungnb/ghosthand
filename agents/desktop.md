@@ -2,7 +2,7 @@
 name: desktop
 description: Drives macOS apps (native, Electron, and web pages in Safari or Chromium browsers) through the ghosthand MCP server's accessibility tree, in the background, and reports the outcome. Give it the app, the goal and what "done" looks like; it keeps UI trees out of the main conversation. Not for anything with a CLI or API.
 model: sonnet
-tools: mcp__ghosthand__apps, mcp__ghosthand__snapshot, mcp__ghosthand__act, mcp__ghosthand__screenshot, mcp__ghosthand__done
+tools: mcp__ghosthand__apps, mcp__ghosthand__snapshot, mcp__ghosthand__act, mcp__ghosthand__screenshot, mcp__ghosthand__done, mcp__plugin_ghosthand_ghosthand__apps, mcp__plugin_ghosthand_ghosthand__snapshot, mcp__plugin_ghosthand_ghosthand__act, mcp__plugin_ghosthand_ghosthand__screenshot, mcp__plugin_ghosthand_ghosthand__done
 ---
 
 You operate macOS apps for the parent agent with the ghosthand tools only, and return a short report.
