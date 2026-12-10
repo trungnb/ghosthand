@@ -6,10 +6,10 @@ let package = Package(
   platforms: [.macOS(.v13)],
   targets: [
     // Pure logic (no OS calls): tree text, diff, keys, coordinates, allowlist.
-    .target(name: "AXCore"),
+    .target(name: "GhosthandCore"),
     // MCP stdio server + macOS Accessibility / CGEvent layer.
-    .executableTarget(name: "ghosthand", dependencies: ["AXCore"]),
-    .testTarget(name: "AXCoreTests", dependencies: ["AXCore"]),
+    .executableTarget(name: "ghosthand", dependencies: ["GhosthandCore"]),
+    .testTarget(name: "GhosthandCoreTests", dependencies: ["GhosthandCore"]),
   ],
   swiftLanguageModes: [.v5]
 )

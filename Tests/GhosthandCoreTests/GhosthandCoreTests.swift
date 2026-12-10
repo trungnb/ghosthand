@@ -1,5 +1,5 @@
 import Testing
-@testable import AXCore
+@testable import GhosthandCore
 
 private func raw(_ id: String, _ role: String, _ title: String? = nil, value: String? = nil,
                  actions: [String] = [], flags: [String] = [], _ kids: [RawNode] = []) -> RawNode {

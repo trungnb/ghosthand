@@ -108,81 +108,81 @@ def _protocol(server: _Server, report: _Report) -> None:
     report.check('{} -> -32600 Invalid Request',
                  reply.get('error', {}).get('code') == -32600, str(reply))
     text, err, _, _ = server.call(
-        'ax_snapshot', {'app': 'Calculator', 'window': str(-2**63)})
+        'snapshot', {'app': 'Calculator', 'window': str(-2**63)})
     report.check('window Int.min: clear error, no crash',
                  err and 'No window' in text, text)
     text, err, _, _ = server.call('ax_nope', {})
     report.check('unknown tool is an error', err, text)
     text, err, _, _ = server.call(
-        'ax_act', {'app': 'Calculator', 'actions': [{'press': 'e1'}] * 51})
+        'act', {'app': 'Calculator', 'actions': [{'press': 'e1'}] * 51})
     report.check('more than 50 actions refused', err and '50' in text, text)
     text, err, _, _ = server.call(
-        'ax_act',
+        'act',
         {'app': 'Calculator', 'actions': [{'click': [500, 500]}],
          'foreground': True})
     report.check('foreground click never runs', err, text)
-    snap, _, _, _ = server.call('ax_snapshot', {'app': 'Calculator'})
+    snap, _, _, _ = server.call('snapshot', {'app': 'Calculator'})
     zoom = _ref(r'Button "ZoomButton"', snap)
     text, err, ms, _ = server.call(
-        'ax_act', {'app': 'Calculator', 'actions': [{'press': zoom}]})
+        'act', {'app': 'Calculator', 'actions': [{'press': zoom}]})
     report.check(f'no-op press settles fast ({ms:.0f} ms)', ms < 800, text)
 
 
 def _text_editing(server: _Server, report: _Report) -> None:
     """Checks typing, keys, wait_for and window selectors in TextEdit."""
-    server.call('ax_act',
+    server.call('act',
                 {'app': 'TextEdit', 'actions': [{'menu': ['File', 'New']}]})
     text, err, ms, _ = server.call(
-        'ax_snapshot',
+        'snapshot',
         {'app': 'TextEdit', 'wait_for': 'TextArea', 'timeout': 5})
     report.check(f'wait_for finds the new document ({ms:.0f} ms)',
                  not err and 'TextArea' in text, text)
     area = _ref('TextArea', text)
     typed = 'abcdefghij' * 30 + 'END'
     text, err, ms, _ = server.call(
-        'ax_act',
+        'act',
         {'app': 'TextEdit', 'actions': [{'type': typed, 'ref': area}]})
     report.check(f'type 303 chars, diff shows the end ({ms:.0f} ms)',
                  'END' in text and not err, text)
-    text, err, ms, _ = server.call('ax_act', {'app': 'TextEdit', 'actions': [
+    text, err, ms, _ = server.call('act', {'app': 'TextEdit', 'actions': [
         {'key': 'return', 'ref': area, 'times': 3},
         {'type': 'tail', 'ref': area},
     ]})
     report.check(f'keys then type: the diff shows both ({ms:.0f} ms)',
                  'END\\n\\n\\ntail' in text and not err, text)
     text, err, ms, _ = server.call(
-        'ax_snapshot',
+        'snapshot',
         {'app': 'TextEdit', 'wait_for': 'NoSuchThing123', 'timeout': 1})
     report.check(f'wait_for times out on time ({ms:.0f} ms)',
                  err and ms < 2000, text)
-    server.call('ax_act',
+    server.call('act',
                 {'app': 'TextEdit', 'actions': [{'menu': ['File', 'New']}]})
     text, _, _, _ = server.call(
-        'ax_snapshot', {'app': 'TextEdit', 'window': 'all', 'find': 'Window'})
+        'snapshot', {'app': 'TextEdit', 'window': 'all', 'find': 'Window'})
     count = len(re.findall(r'\] Window', text))
     report.check(f'window all lists both documents ({count})', count >= 2, text)
     text, err, _, _ = server.call(
-        'ax_snapshot', {'app': 'TextEdit', 'window': '2', 'find': 'Window'})
+        'snapshot', {'app': 'TextEdit', 'window': '2', 'find': 'Window'})
     report.check('window "2" picks one window',
                  not err and len(re.findall(r'\] Window', text)) == 1, text)
     text, err, _, _ = server.call(
-        'ax_snapshot', {'app': 'TextEdit', 'window': 'zzz-none'})
+        'snapshot', {'app': 'TextEdit', 'window': 'zzz-none'})
     report.check('unknown window title is a clear error',
                  err and 'No window title' in text, text)
-    text, err, ms, result = server.call('ax_screenshot', {'app': 'TextEdit'})
+    text, err, ms, result = server.call('screenshot', {'app': 'TextEdit'})
     image = any(c.get('type') == 'image' for c in result.get('content', []))
     report.check(f'screenshot: image or clear refusal ({ms:.0f} ms)',
                  image or (err and len(text) > 20), text)
-    text, _, _, _ = server.call('ax_act', {'app': 'TextEdit', 'actions': [
+    text, _, _, _ = server.call('act', {'app': 'TextEdit', 'actions': [
         {'scroll': area, 'direction': 'up'}]})
     report.check('scroll answers (done or clear error)', bool(text), text)
     _close_documents(server)
     text, err, _, _ = server.call(
-        'ax_act', {'app': 'TextEdit', 'actions': [{'press': area}]})
+        'act', {'app': 'TextEdit', 'actions': [{'press': area}]})
     report.check('ref of a closed document refused',
                  err and ('no longer exists' in text
                           or 'not in the latest' in text), text)
-    text, err, _, _ = server.call('ax_snapshot', {'app': 'TextEdit'})
+    text, err, _, _ = server.call('snapshot', {'app': 'TextEdit'})
     report.check('all test documents closed',
                  err and 'no open window' in text, text)
 
@@ -190,15 +190,15 @@ def _text_editing(server: _Server, report: _Report) -> None:
 def _close_documents(server: _Server) -> None:
     """Closes TextEdit's documents without saving them."""
     for _ in range(4):
-        snap, err, _, _ = server.call('ax_snapshot', {'app': 'TextEdit'})
+        snap, err, _, _ = server.call('snapshot', {'app': 'TextEdit'})
         close = _ref(r'Button "CloseButton"', snap)
         if err or not close:
             return
         out, _, _, _ = server.call(
-            'ax_act', {'app': 'TextEdit', 'actions': [{'press': close}]})
+            'act', {'app': 'TextEdit', 'actions': [{'press': close}]})
         dont_save = _ref(r'Button "(Delete|Don.t Save)"', out)
         if dont_save:
-            server.call('ax_act', {'app': 'TextEdit',
+            server.call('act', {'app': 'TextEdit',
                                    'actions': [{'press': dont_save}]})
 
 

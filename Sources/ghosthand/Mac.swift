@@ -1,6 +1,6 @@
 // Everything that talks to macOS: Accessibility (AX), CGEvent, NSWorkspace, screencapture.
 import AppKit
-import AXCore
+import GhosthandCore
 import ApplicationServices
 
 typealias Fail = InputError
@@ -90,12 +90,7 @@ func requirePermission(screen: Bool = false) throws {
 
 // MARK: - Apps and allowlist
 
-/// ~/.config/ghosthand; the folder of its former name (ax-mcp) while that is the only one.
-let configDir: URL = {
-  let home = FileManager.default.homeDirectoryForCurrentUser, fm = FileManager.default
-  let now = home.appendingPathComponent(".config/ghosthand"), old = home.appendingPathComponent(".config/ax-mcp")
-  return !fm.fileExists(atPath: now.path) && fm.fileExists(atPath: old.path) ? old : now
-}()
+let configDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/ghosthand")
 /// GHOSTHAND_ALLOW_FILE: another allowlist (tests); the user's own is ~/.config/ghosthand/allow.
 let allowFile = ProcessInfo.processInfo.environment["GHOSTHAND_ALLOW_FILE"].map { URL(fileURLWithPath: $0) }
   ?? configDir.appendingPathComponent("allow")
@@ -134,7 +129,7 @@ func resolveApp(_ query: String) throws -> NSRunningApplication {
     let ws = NSWorkspace.shared
     guard let url = ws.urlForApplication(withBundleIdentifier: query)
       ?? ws.fullPath(forApplication: query).map(URL.init(fileURLWithPath:)) else {
-      throw Fail("No running or installed app \"\(query)\". ax_apps lists running ones.")
+      throw Fail("No running or installed app \"\(query)\". apps lists running ones.")
     }
     let b = Bundle(url: url)
     let name = b?.object(forInfoDictionaryKey: "CFBundleName") as? String ?? query
@@ -347,7 +342,7 @@ func windows(_ appEl: AXUIElement, _ sel: String?) throws -> [AXUIElement] {
     return [all[i - 1]]
   }
   let hits = all.filter { (attr($0, "AXTitle") as? String ?? "").lowercased().contains(sel.lowercased()) }
-  guard !hits.isEmpty else { throw Fail("No window title contains \"\(sel)\". ax_apps lists window titles.") }
+  guard !hits.isEmpty else { throw Fail("No window title contains \"\(sel)\". apps lists window titles.") }
   return hits
 }
 
@@ -514,16 +509,16 @@ func settled(_ app: NSRunningApplication, window: String?, menubar: Bool, since:
 /// The live element for a ref from the app's latest snapshot.
 func element(_ app: NSRunningApplication, _ ref: String) throws -> AXUIElement {
   guard let el = states[app.processIdentifier]?.byId[ref] else {
-    throw Fail("\(ref) is not in the latest ax_snapshot of this app; take a new snapshot and use its refs.")
+    throw Fail("\(ref) is not in the latest snapshot of this app; take a new snapshot and use its refs.")
   }
   var v: CFTypeRef?
   if AXUIElementCopyAttributeValue(el, "AXRole" as CFString, &v) == .invalidUIElement {
-    throw Fail("\(ref) no longer exists (the UI changed); take a new ax_snapshot.")
+    throw Fail("\(ref) no longer exists (the UI changed); take a new snapshot.")
   }
   // Some apps reuse element objects for other content (rows after a sort or scroll).
   if let was = states[app.processIdentifier]?.sig[ref],
      was != liveIdentity(el) {
-    throw Fail("\(ref) now shows something else than in the snapshot; take a new ax_snapshot.")
+    throw Fail("\(ref) now shows something else than in the snapshot; take a new snapshot.")
   }
   return el
 }
@@ -689,7 +684,7 @@ func press(_ el: AXUIElement) throws -> String {
     pressErr = AXUIElementPerformAction(el, "AXPress" as CFString)
     if pressErr == .success { return "pressed" }
     if pressErr == .cannotComplete {
-      throw Fail("AXPress on \(short(r)) got no answer (AX error -25204): it may have run. Check a new ax_snapshot " +
+      throw Fail("AXPress on \(short(r)) got no answer (AX error -25204): it may have run. Check a new snapshot " +
                  "before retrying.")
     }
   }
@@ -697,7 +692,7 @@ func press(_ el: AXUIElement) throws -> String {
   if AXUIElementIsAttributeSettable(el, "AXSelected" as CFString, &settable) == .success, settable.boolValue,
      setAttr(el, "AXSelected", kCFBooleanTrue) == .success { return "selected" }
   if pressErr != .success {
-    throw Fail("AXPress on \(short(r)) failed (AX error \(pressErr.rawValue)). Take a new ax_snapshot and check.")
+    throw Fail("AXPress on \(short(r)) failed (AX error \(pressErr.rawValue)). Take a new snapshot and check.")
   }
   throw Fail("\(short(r)) has no press action" + (actions.isEmpty ? "" : " (it has: \(actions.joined(separator: ", ")))")
              + ". Try its row/parent, the menu bar, or keys.")
@@ -777,7 +772,7 @@ func typeText(_ app: NSRunningApplication, _ el: AXUIElement?, _ text: String) t
   let units = Array(text.utf16)
   for start in stride(from: 0, to: units.count, by: 20) {
     guard let f = elAttr(axApp(app), "AXFocusedUIElement"), CFEqual(f, first) else {
-      throw Fail("Focus moved while typing; stopped after \(start) UTF-16 units. Take a new ax_snapshot.")
+      throw Fail("Focus moved while typing; stopped after \(start) UTF-16 units. Take a new snapshot.")
     }
     let chunk = Array(units[start..<min(start + 20, units.count)])
     for down in [true, false] {
@@ -973,11 +968,11 @@ let noForeground = "ghosthand never takes your mouse or screen (GHOSTHAND_FOREGR
 func click(_ app: NSRunningApplication, x: Double, y: Double, right: Bool, count: Int, foreground: Bool) throws -> String {
   let pid = app.processIdentifier
   guard let wid = states[pid]?.shotWindow else {
-    throw Fail("Take an ax_screenshot of this app first; click coordinates are 0...1000 over it.")
+    throw Fail("Take a screenshot of this app first; click coordinates are 0...1000 over it.")
   }
   /// The screen point now (the window may have moved, e.g. out of the Stage Manager strip).
   func point() throws -> CGPoint {
-    guard let b = windowInfo(pid, wid).first?.bounds else { throw Fail("That window is gone; take a new ax_screenshot.") }
+    guard let b = windowInfo(pid, wid).first?.bounds else { throw Fail("That window is gone; take a new screenshot.") }
     let p = try toScreen(x: x, y: y, bounds: (b.minX, b.minY, b.width, b.height))
     return CGPoint(x: p.x, y: p.y)
   }

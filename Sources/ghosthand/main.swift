@@ -1,18 +1,18 @@
 // ghosthand: MCP stdio server that drives macOS apps through the accessibility tree.
 // Usage: ghosthand (MCP over stdio) | ghosthand call <tool> '<json args>' (one call, for scripts and debugging)
 import AppKit
-import AXCore
+import GhosthandCore
 
 let maxBytes = 32 * 1024
 let cacheDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/ghosthand")
 
 let instructions = """
   Drive macOS apps by their accessibility tree, in the background (the user keeps working).
-  1. ax_snapshot an app: one element per line, each with a ref like [e14]. Refs stay valid while the element lives.
-  2. ax_act with one or more actions on refs; it returns a diff of what changed (+ added, - removed, ~ changed).
+  1. snapshot an app: one element per line, each with a ref like [e14]. Refs stay valid while the element lives.
+  2. act with one or more actions on refs; it returns a diff of what changed (+ added, - removed, ~ changed).
      Batch predictable steps (set a field, press a button) in one call.
-  3. Menu commands: ax_act {"menu": ["File", "New"]}, or ax_snapshot with menubar: true.
-  4. Only when the tree lacks the target (canvas, games): ax_screenshot, then ax_act {"click": [x, y]} with x,y in
+  3. Menu commands: act {"menu": ["File", "New"]}, or snapshot with menubar: true.
+  4. Only when the tree lacks the target (canvas, games): screenshot, then act {"click": [x, y]} with x,y in
      0...1000 over that image (an accessibility press at that point, never the user's mouse).
   Never repeat a failing action: follow the hint in its error. Stop once the result is visible in the tree.
   """
@@ -65,7 +65,7 @@ func describe(_ app: NSRunningApplication) -> String {
 }
 
 let tools: [Tool] = [
-  Tool(name: "ax_apps", description: "List running apps, whether each is allowed, and the allowed apps' windows.",
+  Tool(name: "apps", description: "List running apps, whether each is allowed, and the allowed apps' windows.",
        schema: object([:])) { _ in
     let apps = regularApps()
     apps.filter { allowed($0) && !$0.isActive }.forEach { Waker.poke($0.processIdentifier) }
@@ -81,9 +81,9 @@ let tools: [Tool] = [
     return text(lines.joined(separator: "\n") + "\nAllowlist: \(allowFile.path)")
   },
 
-  Tool(name: "ax_snapshot",
+  Tool(name: "snapshot",
        description: "Read an app's UI as text: one element per line with a ref [eN], its role, \"title\", = \"value\", " +
-         "{flags} and (secondary actions). Use the refs with ax_act.",
+         "{flags} and (secondary actions). Use the refs with act.",
        schema: object([
          "app": appProp, "window": windowProp,
          "menubar": prop("boolean", "Also list the menu bar (menu items can be pressed by ref)."),
@@ -124,7 +124,7 @@ let tools: [Tool] = [
                        full: nodes.map(line).joined(separator: "\n")))
   },
 
-  Tool(name: "ax_act",
+  Tool(name: "act",
        description: """
          Run actions in order on one app (background; stops at the first error), then return the diff.
          Each action is one object:
@@ -136,7 +136,7 @@ let tools: [Tool] = [
          {"action":"e3","name":"ShowMenu"}  a secondary action listed in the snapshot
          {"focus":"e5"}   {"scroll":"e9","direction":"down","pages":1}
          {"menu":["File","Save…"]}  press a menu bar item
-         {"click":[x,y],"right":false,"count":1}  x,y 0...1000 over the last ax_screenshot
+         {"click":[x,y],"right":false,"count":1}  x,y 0...1000 over the last screenshot
          """,
        schema: object(["app": appProp, "window": windowProp,
                        "actions": ["type": "array", "items": ["type": "object"], "description": "Actions, in order."]],
@@ -196,7 +196,7 @@ let tools: [Tool] = [
       Prof.mark("Badge.mark")
       if let prev {
         let (d, cut) = cap(formatDiff(diff(old: prev, new: nodes)), bytes: maxBytes)
-        out += d + (cut ? "\n(diff truncated at 32 KiB; take an ax_snapshot with find to see the rest)" : "")
+        out += d + (cut ? "\n(diff truncated at 32 KiB; take a snapshot with find to see the rest)" : "")
       } else {
         out += render(ap, describe(ap), nodes.map(line).joined(separator: "\n"))
       }
@@ -211,7 +211,7 @@ let tools: [Tool] = [
     return text(out)
   },
 
-  Tool(name: "ax_screenshot",
+  Tool(name: "screenshot",
        description: "PNG of one window, even if covered. Fallback for content the tree lacks; click with x,y in 0...1000 over it.",
        schema: object(["app": appProp, "window": windowProp], required: ["app"])) { a in
     let ap = try app(a)
